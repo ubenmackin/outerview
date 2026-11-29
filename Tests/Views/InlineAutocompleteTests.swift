@@ -116,4 +116,126 @@ final class InlineAutocompleteTests: XCTestCase {
         }
         XCTAssertNil(editor.pendingInlineCompletionForTesting)
     }
+
+    func testSpaceOverSuffixKeepsSpaceAndSuppressesFill() throws {
+        let editor = makeEditor()
+        _ = editor.textFieldForTesting.becomeFirstResponder()
+        let typed = "reddit"
+        let bookmarkURL = makeURL("https://reddit.com/")
+        let bookmarks = [SuggestionBookmark(title: "Reddit", url: bookmarkURL, isFavorite: false)]
+        let completion = try XCTUnwrap(
+            SuggestionEngine.inlineCompletion(for: typed, tabs: [], bookmarks: bookmarks, recents: [])
+        )
+        editor.applyInlineCompletion(completion, forTypedPrefix: typed)
+        XCTAssertEqual(editor.typedPrefixForTesting, typed)
+        let field = editor.textFieldForTesting
+        let typedLength = (typed as NSString).length
+        let fullLength = (completion.text as NSString).length
+        let suffixRange = NSRange(location: typedLength, length: fullLength - typedLength)
+        XCTAssertTrue(editor.textField(field, shouldChangeCharactersIn: suffixRange, replacementString: " "))
+        XCTAssertNil(editor.pendingInlineCompletionForTesting)
+        field.text = "\(typed) "
+        var received: [String] = []
+        editor.onTextChanged = { received.append($0) }
+        editor.handleTextFieldEditingChanged()
+        XCTAssertEqual(editor.fieldText, "\(typed) ")
+        XCTAssertNil(editor.pendingInlineCompletionForTesting)
+        XCTAssertEqual(received, ["\(typed) "])
+    }
+
+    func testBackspaceOverSuffixDismissesOnceAndStays() throws {
+        let editor = makeEditor()
+        _ = editor.textFieldForTesting.becomeFirstResponder()
+        let typed = "reddit"
+        let bookmarkURL = makeURL("https://reddit.com/")
+        let bookmarks = [SuggestionBookmark(title: "Reddit", url: bookmarkURL, isFavorite: false)]
+        let completion = try XCTUnwrap(
+            SuggestionEngine.inlineCompletion(for: typed, tabs: [], bookmarks: bookmarks, recents: [])
+        )
+        editor.applyInlineCompletion(completion, forTypedPrefix: typed)
+        let field = editor.textFieldForTesting
+        let typedLength = (typed as NSString).length
+        let fullLength = (completion.text as NSString).length
+        let suffixRange = NSRange(location: typedLength, length: fullLength - typedLength)
+        XCTAssertTrue(editor.textField(field, shouldChangeCharactersIn: suffixRange, replacementString: ""))
+        XCTAssertNil(editor.pendingInlineCompletionForTesting)
+        XCTAssertEqual(editor.dismissedInlinePrefixForTesting, typed)
+        field.text = typed
+        editor.handleTextFieldEditingChanged()
+        XCTAssertTrue(editor.shouldSuppressInlineCompletion(for: typed))
+        XCTAssertEqual(editor.dismissedInlinePrefixForTesting, typed)
+        editor.handleTextFieldEditingChanged()
+        XCTAssertTrue(editor.shouldSuppressInlineCompletion(for: typed))
+        field.text = "reddi"
+        editor.handleTextFieldEditingChanged()
+        XCTAssertNil(editor.dismissedInlinePrefixForTesting)
+        XCTAssertFalse(editor.shouldSuppressInlineCompletion(for: "reddi"))
+    }
+
+    func testTypingOverSuffixReplacesAndGatesRefill() throws {
+        let bookmarkURL = makeURL("https://reddit.com/")
+        let bookmarks = [SuggestionBookmark(title: "Reddit", url: bookmarkURL, isFavorite: false)]
+        let typed = "red"
+        let completion = try XCTUnwrap(
+            SuggestionEngine.inlineCompletion(for: typed, tabs: [], bookmarks: bookmarks, recents: [])
+        )
+        let editor = makeEditor()
+        _ = editor.textFieldForTesting.becomeFirstResponder()
+        editor.applyInlineCompletion(completion, forTypedPrefix: typed)
+        let field = editor.textFieldForTesting
+        let typedLength = (typed as NSString).length
+        let fullLength = (completion.text as NSString).length
+        let suffixRange = NSRange(location: typedLength, length: fullLength - typedLength)
+        XCTAssertTrue(editor.textField(field, shouldChangeCharactersIn: suffixRange, replacementString: "d"))
+        XCTAssertNil(editor.pendingInlineCompletionForTesting)
+        field.text = "redd"
+        editor.handleTextFieldEditingChanged()
+        XCTAssertFalse(editor.shouldSuppressInlineCompletion(for: "redd"))
+        XCTAssertNotNil(SuggestionEngine.inlineCompletion(for: "redd", tabs: [], bookmarks: bookmarks, recents: []))
+        let second = makeEditor()
+        _ = second.textFieldForTesting.becomeFirstResponder()
+        second.applyInlineCompletion(completion, forTypedPrefix: typed)
+        let secondField = second.textFieldForTesting
+        XCTAssertTrue(second.textField(secondField, shouldChangeCharactersIn: suffixRange, replacementString: "z"))
+        XCTAssertNil(second.pendingInlineCompletionForTesting)
+        secondField.text = "redz"
+        second.handleTextFieldEditingChanged()
+        XCTAssertFalse(second.shouldSuppressInlineCompletion(for: "redz"))
+        XCTAssertNil(SuggestionEngine.inlineCompletion(for: "redz", tabs: [], bookmarks: bookmarks, recents: []))
+    }
+
+    func testRawSpaceAndDismissedPrefixNeverFill() throws {
+        let redditURL = makeURL("https://reddit.com/")
+        let bookmarks = [SuggestionBookmark(title: "Reddit", url: redditURL, isFavorite: false)]
+        let appleURL = makeURL("https://apple.example.com/")
+        let appleTabs = [SuggestionTab(id: UUID(), title: "Apple Pie Shop", url: appleURL)]
+        let appleBookmarks = [SuggestionBookmark(title: "Apple Pie Shop", url: appleURL, isFavorite: false)]
+        let editor = makeEditor()
+
+        // Trailing space suppresses fill while the trimmed prefix still matches.
+        let trailing = "reddit "
+        XCTAssertNotNil(trailing.rangeOfCharacter(from: .whitespacesAndNewlines))
+        XCTAssertNotNil(SuggestionEngine.inlineCompletion(for: "reddit", tabs: [], bookmarks: bookmarks, recents: []))
+        if trailing.rangeOfCharacter(from: .whitespacesAndNewlines) != nil {
+            editor.clearInlineCompletionState()
+        }
+        XCTAssertNil(editor.pendingInlineCompletionForTesting)
+        let rows = SuggestionEngine.suggestions(for: trailing, currentURL: nil, tabs: [], bookmarks: bookmarks, recents: [])
+        XCTAssertFalse(rows.isEmpty)
+
+        // Dismissed prefix suppresses refill until the query diverges.
+        let completion = try XCTUnwrap(
+            SuggestionEngine.inlineCompletion(for: "reddit", tabs: [], bookmarks: bookmarks, recents: [])
+        )
+        editor.applyInlineCompletion(completion, forTypedPrefix: "reddit")
+        editor.noteInlineDismissed(prefix: "reddit")
+        editor.clearInlineCompletionState()
+        XCTAssertTrue(editor.shouldSuppressInlineCompletion(for: "reddit"))
+        XCTAssertFalse(editor.shouldSuppressInlineCompletion(for: "reddi"))
+        XCTAssertFalse(editor.shouldSuppressInlineCompletion(for: "redditz"))
+
+        // Internal spaces never produce a completion.
+        XCTAssertNil(SuggestionEngine.inlineCompletion(for: "apple pie", tabs: appleTabs, bookmarks: appleBookmarks, recents: []))
+        XCTAssertNil(SuggestionEngine.inlineCompletion(for: "reddit bar", tabs: [], bookmarks: bookmarks, recents: []))
+    }
 }

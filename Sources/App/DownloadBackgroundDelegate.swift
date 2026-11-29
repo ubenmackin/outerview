@@ -8,7 +8,7 @@ final class DownloadBackgroundDelegate: NSObject, UIApplicationDelegate, Backgro
     private var storedHandlers: [String: () -> Void] = [:]
 
     func application(
-        _ _: UIApplication,
+        _: UIApplication,
         handleEventsForBackgroundURLSession identifier: String,
         completionHandler: @escaping () -> Void
     ) {

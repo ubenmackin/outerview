@@ -116,6 +116,9 @@ final class AddressEditorView: UIView, ChromePlacementDriven {
     private var initialLoadedText: String = ""
     var isTypingMode: Bool = false
     private var pendingInlineCompletion: InlineCompletion?
+    private var typedPrefixForInline: String?
+    // Dismissed prefix blocks refill until the query diverges.
+    private var dismissedInlinePrefix: String?
     private var isApplyingInline: Bool = false
 
     override init(frame: CGRect) {
@@ -307,6 +310,7 @@ final class AddressEditorView: UIView, ChromePlacementDriven {
             textField.selectedTextRange = selection
         }
         pendingInlineCompletion = completion
+        typedPrefixForInline = typed
         leadingIconImageView.image = FaviconService.shared.cachedFaviconOrMonogram(
             for: completion.sourceURL,
             size: 20,
@@ -317,7 +321,26 @@ final class AddressEditorView: UIView, ChromePlacementDriven {
 
     func clearInlineCompletionState() {
         pendingInlineCompletion = nil
+        typedPrefixForInline = nil
         updateRegularLeadingIcon()
+    }
+
+    func shouldSuppressInlineCompletion(for query: String) -> Bool {
+        guard let dismissed = dismissedInlinePrefix else { return false }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed == dismissed
+    }
+
+    func noteInlineDismissed(prefix: String) {
+        dismissedInlinePrefix = prefix
+    }
+
+    func clearInlineDismissalIfDiverged(from currentText: String) {
+        guard let dismissed = dismissedInlinePrefix else { return }
+        let trimmed = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed != dismissed {
+            dismissedInlinePrefix = nil
+        }
     }
 
     func didChangeFieldSelection() {
@@ -406,6 +429,14 @@ final class AddressEditorView: UIView, ChromePlacementDriven {
         pendingInlineCompletion
     }
 
+    var typedPrefixForTesting: String? {
+        typedPrefixForInline
+    }
+
+    var dismissedInlinePrefixForTesting: String? {
+        dismissedInlinePrefix
+    }
+
     var isApplyingInlineForTesting: Bool {
         isApplyingInline
     }
@@ -468,6 +499,7 @@ final class AddressEditorView: UIView, ChromePlacementDriven {
         isTypingMode = !currentText.isEmpty
         updateRegularLeadingIcon()
         updateVisibleContent()
+        clearInlineDismissalIfDiverged(from: currentText)
         onTextChanged?(currentText)
     }
 
