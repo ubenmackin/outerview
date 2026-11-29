@@ -386,20 +386,7 @@ extension BrowserRootViewController {
 
         // Inline fills only from the same local snapshots; remote rows never drive the field.
         let inline = SuggestionEngine.inlineCompletion(for: query, tabs: tabSnapshots, bookmarks: bookmarkSnapshots, recents: historySnapshots)
-        let appliedInlineText: String?
-        if trimmed.contains(" ") {
-            // Multi-word input skips field fill while list rows still rank normally.
-            editorView.clearInlineCompletionState()
-            appliedInlineText = nil
-        } else if let completion = inline, completion.text.count > trimmed.count,
-                  completion.text.lowercased().hasPrefix(trimmed.lowercased())
-        {
-            editorView.applyInlineCompletion(completion, forTypedPrefix: trimmed)
-            appliedInlineText = completion.text
-        } else {
-            editorView.clearInlineCompletionState()
-            appliedInlineText = nil
-        }
+        let appliedInlineText = resolveInlineFill(query: query, trimmed: trimmed, inline: inline)
 
         // 2. Debounced background fetch for per-engine remote suggestions
         let engine = currentSearchEngine()
@@ -451,5 +438,28 @@ extension BrowserRootViewController {
             }
             self.editorView.setSuggestions(mergedSuggestions)
         }
+    }
+
+    /// Raw whitespace blocks fill while list rows still rank; dismissed prefix
+    /// stays blocked until the query diverges.
+    private func resolveInlineFill(query: String, trimmed: String, inline: InlineCompletion?) -> String? {
+        if query.rangeOfCharacter(from: .whitespacesAndNewlines) != nil {
+            // Raw whitespace means a word boundary; list rows still rank.
+            editorView.clearInlineCompletionState()
+            return nil
+        }
+        if editorView.shouldSuppressInlineCompletion(for: trimmed) {
+            // Recently dismissed prefix stays dismissed until text diverges.
+            editorView.clearInlineCompletionState()
+            return nil
+        }
+        if let completion = inline, completion.text.count > trimmed.count,
+           completion.text.lowercased().hasPrefix(trimmed.lowercased())
+        {
+            editorView.applyInlineCompletion(completion, forTypedPrefix: trimmed)
+            return completion.text
+        }
+        editorView.clearInlineCompletionState()
+        return nil
     }
 }

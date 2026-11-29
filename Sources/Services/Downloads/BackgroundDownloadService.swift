@@ -209,7 +209,7 @@ final class BackgroundDownloadService: NSObject, URLSessionDownloadDelegate {
     // MARK: - URLSessionDownloadDelegate
 
     nonisolated func urlSession(
-        _ _: URLSession,
+        _: URLSession,
         downloadTask: URLSessionDownloadTask,
         didWriteData _: Int64,
         totalBytesWritten: Int64,
@@ -233,7 +233,7 @@ final class BackgroundDownloadService: NSObject, URLSessionDownloadDelegate {
     }
 
     nonisolated func urlSession(
-        _ _: URLSession,
+        _: URLSession,
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
@@ -281,7 +281,7 @@ final class BackgroundDownloadService: NSObject, URLSessionDownloadDelegate {
         }
     }
 
-    nonisolated func urlSession(_ _: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    nonisolated func urlSession(_: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error else { return }
         let key = ObjectIdentifier(task)
         let nsError = error as NSError

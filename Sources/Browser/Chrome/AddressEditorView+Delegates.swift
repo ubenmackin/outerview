@@ -123,10 +123,34 @@ extension AddressEditorView: UITextFieldDelegate {
         shouldChangeCharactersIn range: NSRange,
         replacementString string: String
     ) -> Bool {
-        let currentLength = (textField.text as NSString?)?.length ?? 0
+        let current = textField.text ?? ""
+        let currentLength = (current as NSString).length
+        if let pendingText = pendingInlineCompletionForTesting?.text,
+           current == pendingText,
+           let selected = textField.selectedTextRange,
+           textField.offset(from: selected.start, to: selected.end) > 0,
+           textField.offset(from: selected.end, to: textField.endOfDocument) == 0,
+           range.location + range.length == currentLength
+        {
+            // Suffix edit replaces the fill; backspace remembers the prefix to gate refill.
+            if string.isEmpty {
+                if let typed = typedPrefixForTesting {
+                    noteInlineDismissed(prefix: typed)
+                } else {
+                    let suffixStart = textField.offset(from: textField.beginningOfDocument, to: selected.start)
+                    let prefix = (current as NSString).substring(to: max(0, min(suffixStart, currentLength)))
+                    noteInlineDismissed(prefix: prefix)
+                }
+            }
+            clearInlineCompletionState()
+            return true
+        }
         if string.isEmpty {
             clearInlineCompletionState()
         } else if range.location + range.length != currentLength {
+            clearInlineCompletionState()
+        } else if pendingInlineCompletionForTesting != nil {
+            // Appending at the end invalidates the fill once the suffix is gone.
             clearInlineCompletionState()
         }
         return true
