@@ -281,6 +281,7 @@ extension BrowserRootViewController {
         // so evicted tabs retain their stored images for the grid.
         screenshotTabPreviews[id] = nil
         overviewController.removePreview(for: id)
+        TabPreviewStore.deleteFromDisk(for: id)
     }
 }
 

@@ -876,10 +876,6 @@ extension BrowserRootViewController {
         overviewController.delegate = self
         // Peek without touching recency so grid previews never disturb eviction order.
         overviewController.previewProvider = { [weak self] id, completion in
-            if let preview = self?.screenshotTabPreviews[id] {
-                completion(preview)
-                return
-            }
             guard let self else {
                 completion(TabPreviewStore.synthesizedPreview(host: nil, title: nil))
                 return
@@ -890,7 +886,24 @@ extension BrowserRootViewController {
                 host: rawHost.isEmpty ? nil : rawHost,
                 title: record?.title
             )
+            if let preview = self.screenshotTabPreviews[id] {
+                completion(preview)
+                return
+            }
+            let isPrivate = record?.isPrivate ?? true
+            if !isPrivate, let diskImage = TabPreviewStore.loadFromDisk(for: id) {
+                self.screenshotTabPreviews[id] = diskImage
+                self.overviewController.setPreview(diskImage, for: id)
+                completion(diskImage)
+                return
+            }
             guard let page = self.tabPool.pages.first(where: { $0.id == id })?.page else {
+                completion(fallback)
+                return
+            }
+            // Unloaded pages have no committed URL, so they resolve the fallback
+            // without invoking the snapshot pipeline that would capture blank pixels.
+            if page.snapshot.url == nil {
                 completion(fallback)
                 return
             }

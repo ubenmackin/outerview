@@ -119,10 +119,21 @@ extension BrowserRootViewController {
     @MainActor
     func capturePreview(for id: UUID) {
         guard let page = tabPool.pages.first(where: { $0.id == id })?.page else { return }
+        // Unloaded pages have no committed URL, so snapshotting would store
+        // a blank rectangle that hides the synthesized fallback.
+        if page.snapshot.url == nil {
+            return
+        }
         page.takeSnapshot { [weak self] image in
             guard let self, let image else { return }
             self.screenshotTabPreviews[id] = image
             self.overviewController.setPreview(image, for: id)
+            let isPrivate = self.tabs.first(where: { $0.id == id })?.isPrivate ?? true
+            if !isPrivate {
+                // Disk writes stay off the critical path: the grid already updated,
+                // so persistence follows without blocking the snapshot callback.
+                TabPreviewStore.saveToDisk(image, for: id)
+            }
             for (index, item) in self.overviewController.visibleItems.enumerated() where item.id == id {
                 self.overviewController.collectionView.reloadItems(at: [IndexPath(item: index, section: 0)])
                 break
