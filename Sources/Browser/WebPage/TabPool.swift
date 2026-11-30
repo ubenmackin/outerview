@@ -144,6 +144,12 @@ final class TabPool {
         return page
     }
 
+    /// Pure liveness read without touching recency; page(for:) would fault
+    /// the page back in, so selection capture uses this to avoid allocation.
+    @MainActor func isLive(id: UUID) -> Bool {
+        entries.first(where: { $0.id == id })?.page != nil
+    }
+
     func configuration(isPrivate: Bool) -> WKWebViewConfiguration {
         isPrivate ? privateConfiguration : normalConfiguration
     }
@@ -185,6 +191,8 @@ final class TabPool {
         }
     }
 
+    /// Owner captures pixels via capturePreview before eviction, so niling
+    /// a page here frees WebContent memory without clearing stored images.
     private func evictIfNeeded(excluding excludedID: UUID?) {
         while entries.filter({ $0.page != nil }).count > Self.livePageLimit {
             // The just-recreated page is excluded so an activation can never

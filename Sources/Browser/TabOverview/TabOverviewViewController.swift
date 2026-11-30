@@ -488,6 +488,7 @@ final class TabOverviewViewController: UIViewController {
         updatePickerBar()
         collectionView.reloadData()
         updateEmptyState()
+        requestPreviews()
     }
 
     /// Frame of the selected tab card converted to the target coordinate space,
@@ -897,7 +898,7 @@ final class TabOverviewViewController: UIViewController {
         return width * height * 4
     }
 
-    private func requestPreviews() {
+    func requestPreviews() {
         guard let provider = previewProvider else { return }
         for tab in allTabs where previewImage(for: tab.id) == nil {
             let id = tab.id

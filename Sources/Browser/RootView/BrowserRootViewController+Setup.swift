@@ -880,11 +880,23 @@ extension BrowserRootViewController {
                 completion(preview)
                 return
             }
-            guard let page = self?.tabPool.pages.first(where: { $0.id == id })?.page else {
-                completion(nil)
+            guard let self else {
+                completion(TabPreviewStore.synthesizedPreview(host: nil, title: nil))
                 return
             }
-            page.takeSnapshot(completion: completion)
+            let record = self.tabs.first(where: { $0.id == id })
+            let rawHost = HostFormatter.host(of: record?.url)
+            let fallback = TabPreviewStore.synthesizedPreview(
+                host: rawHost.isEmpty ? nil : rawHost,
+                title: record?.title
+            )
+            guard let page = self.tabPool.pages.first(where: { $0.id == id })?.page else {
+                completion(fallback)
+                return
+            }
+            page.takeSnapshot { image in
+                completion(image ?? fallback)
+            }
         }
     }
 

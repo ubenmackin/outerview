@@ -107,8 +107,27 @@ extension BrowserRootViewController {
             }
             updateTabStrip()
         }
+        if snapshot.progress == 1, snapshot.lastError == nil, URLNormalizer.isLoadable(snapshot.url) {
+            capturePreview(for: id)
+        }
         guard id == selectedTabID else { return }
         refreshForSnapshot(snapshot)
+    }
+
+    /// Eager capture keeps finished loads in in-memory truth so evicted
+    /// tabs still resolve real pixels when the grid opens later.
+    @MainActor
+    func capturePreview(for id: UUID) {
+        guard let page = tabPool.pages.first(where: { $0.id == id })?.page else { return }
+        page.takeSnapshot { [weak self] image in
+            guard let self, let image else { return }
+            self.screenshotTabPreviews[id] = image
+            self.overviewController.setPreview(image, for: id)
+            for (index, item) in self.overviewController.visibleItems.enumerated() where item.id == id {
+                self.overviewController.collectionView.reloadItems(at: [IndexPath(item: index, section: 0)])
+                break
+            }
+        }
     }
 
     func refreshForActiveSnapshot() {
