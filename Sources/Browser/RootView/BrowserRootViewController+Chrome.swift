@@ -6,12 +6,16 @@ extension BrowserRootViewController {
     // MARK: - Chrome state
 
     func handleScrollDelta(_ delta: CGFloat) {
-        guard !isOverviewPresented() else { return }
+        guard !isOverviewPresented(), !isApplyingChrome else { return }
+        isApplyingChrome = true
+        defer { isApplyingChrome = false }
         applyScrollInput(delta: delta)
     }
 
     func handleDragBegan() {
-        guard !isOverviewPresented() else { return }
+        guard !isOverviewPresented(), !isApplyingChrome else { return }
+        isApplyingChrome = true
+        defer { isApplyingChrome = false }
         applyDragBegan()
     }
 
@@ -127,8 +131,7 @@ extension BrowserRootViewController {
                 topBarView.leadingStack.alpha = 0
                 topBarView.trailingStack.alpha = 0
             }
-            topBarAnimator?.stopAnimation(false)
-            topBarAnimator?.finishAnimation(at: .current)
+            interruptTopBarAnimator()
             let animator = UIViewPropertyAnimator(
                 duration: Self.railHideDuration,
                 curve: .easeInOut
@@ -153,14 +156,9 @@ extension BrowserRootViewController {
             return
         }
 
-        topBarAnimator?.stopAnimation(false)
-        topBarAnimator?.finishAnimation(at: .current)
-        topBarAnimator = nil
+        interruptTopBarAnimator()
         updateToolbarVisibility(for: state)
-        updateTopBarPinning(for: chromePlacement)
-        updateHeaderBackgrounds()
-        updateStartPageTop()
-        refreshStatusBarAppearanceIfNeeded()
+        refreshChromeScaffolding(for: chromePlacement)
     }
 
     // MARK: - Chrome applier (single owner)
@@ -405,10 +403,21 @@ extension BrowserRootViewController {
         runPillMorph(animated: animated, update: updatePillGeometry)
     }
 
+    /// Stops any in-flight pill morph at its current presentation so the replacement starts cleanly.
+    func interruptPillAnimator() {
+        pillAnimator?.stopAnimation(true)
+        pillAnimator = nil
+    }
+
+    /// Stops any in-flight top-bar animation at its current presentation so the replacement starts cleanly.
+    func interruptTopBarAnimator() {
+        topBarAnimator?.stopAnimation(true)
+        topBarAnimator = nil
+    }
+
     private func runPillMorph(animated: Bool, update: @MainActor @escaping () -> Void) {
         if animated {
-            pillAnimator?.stopAnimation(false)
-            pillAnimator?.finishAnimation(at: .current)
+            interruptPillAnimator()
             let animator = UIViewPropertyAnimator(
                 duration: Self.pillMorphDuration, curve: .easeInOut, animations: update
             )
@@ -478,9 +487,7 @@ extension BrowserRootViewController {
             applyTopBarViews(animated: animated)
             return
         }
-        topBarAnimator?.stopAnimation(false)
-        topBarAnimator?.finishAnimation(at: .current)
-        topBarAnimator = nil
+        interruptTopBarAnimator()
 
         let mode = interfaceMode
         if mode == .nonDuoPhone {
@@ -492,10 +499,7 @@ extension BrowserRootViewController {
                 topBarView.isHidden = !showsTopBar
             }
             topBarView.showsBackgroundBar = !showsTopBar
-            updateTopBarPinning(for: .compact)
-            updateHeaderBackgrounds()
-            updateStartPageTop()
-            refreshStatusBarAppearanceIfNeeded()
+            refreshChromeScaffolding(for: .compact)
             let updateStacks: @MainActor () -> Void = { [weak self] in
                 self?.applyNonDuoChromeVisibility()
             }
@@ -514,10 +518,7 @@ extension BrowserRootViewController {
             if !topBarView.isHidden {
                 topBarView.isHidden = true
             }
-            updateTopBarPinning(for: .compact)
-            updateHeaderBackgrounds()
-            updateStartPageTop()
-            refreshStatusBarAppearanceIfNeeded()
+            refreshChromeScaffolding(for: .compact)
             let updatePortrait: @MainActor () -> Void = { [weak self] in
                 self?.applyPortraitChromeVisibility()
             }
@@ -535,10 +536,7 @@ extension BrowserRootViewController {
         if railView.isHidden {
             railView.isHidden = false
         }
-        updateTopBarPinning(for: .compact)
-        updateHeaderBackgrounds()
-        updateStartPageTop()
-        refreshStatusBarAppearanceIfNeeded()
+        refreshChromeScaffolding(for: .compact)
         var state = chromeController.state
         if currentRailMode == .startPage
             || currentRailMode == .bookmarkEditor
@@ -872,22 +870,38 @@ extension BrowserRootViewController {
         isOverviewVisible || (isBookmarkEditorVisible && !isBookmarkEditorPresentedModally)
     }
 
-    /// Shared bottom-stack fade so Mode 3 and Mode 4 stay in sync.
     private func setBottomStacksFaded(_ hidden: Bool) {
+        // Shared bottom-stack fade so Mode 3 and Mode 4 stay in sync.
         bottomLeadingStack.alpha = hidden ? 0 : 1
         bottomTrailingStack.alpha = hidden ? 0 : 1
         bottomLeadingStack.isUserInteractionEnabled = !hidden
         bottomTrailingStack.isUserInteractionEnabled = !hidden
     }
 
-    /// Shared bottom-stack hide so Mode 3 and Mode 4 stay in sync.
     private func setBottomStacksHidden(hideLeading: Bool, hideTrailing: Bool) {
+        // Shared bottom-stack hide so Mode 3 and Mode 4 stay in sync.
         bottomLeadingStack.isHidden = hideLeading
         bottomTrailingStack.isHidden = hideTrailing
     }
 
-    /// Shared pill anchor for bottom chrome; minified keeps centered constraints.
+    private func refreshChromeScaffolding(for placement: ChromePlacement) {
+        // Shared scaffold refresh for compact chrome callers.
+        updateTopBarPinning(for: placement)
+        updateHeaderBackgrounds()
+        updateStartPageTop()
+        refreshStatusBarAppearanceIfNeeded()
+    }
+
+    private func applySharedBottomChrome(isPortrait: Bool, isOverlay: Bool) {
+        // Shared bottom-chrome hide computation for Mode 3 and Mode 4.
+        let hideButtons = isOverlay || chromeController.state.pill == .minified || chromeController.state.rail == .hidden
+        let hideLeading = hideButtons || isLibraryVisible || bottomLeadingStack.arrangedSubviews.isEmpty
+        let hideTrailing = hideButtons || bottomTrailingStack.arrangedSubviews.isEmpty
+        applyBottomChromeVisibility(isPortrait: isPortrait, isOverlay: isOverlay, hideBottomButtons: hideButtons, hideLeading: hideLeading, hideTrailing: hideTrailing)
+    }
+
     private func layoutBottomPillAnchors(hideLeading: Bool, hideTrailing: Bool) {
+        // Shared pill anchor for bottom chrome; minified keeps centered constraints.
         guard chromeController.state.pill != .minified else { return }
         if hideLeading {
             pillBottomLeadingConstraint?.isActive = false
@@ -905,9 +919,6 @@ extension BrowserRootViewController {
         }
     }
 
-    /// Shared bottom-chrome applier for Mode 3 and Mode 4: fade plus hide
-    /// plus page-menu plus pill-hidden plus pill anchors. Top, rail, strip,
-    /// and vertical-bar visibility stay in the per-mode callers.
     private func applyBottomChromeVisibility(
         isPortrait: Bool,
         isOverlay: Bool,
@@ -915,6 +926,9 @@ extension BrowserRootViewController {
         hideLeading: Bool,
         hideTrailing: Bool
     ) {
+        // Shared bottom-chrome applier for Mode 3 and Mode 4: fade plus hide
+        // plus page-menu plus pill-hidden plus pill anchors. Top, rail, strip,
+        // and vertical-bar visibility stay in the per-mode callers.
         setBottomStacksFaded(hideBottomButtons)
         setBottomStacksHidden(hideLeading: hideLeading, hideTrailing: hideTrailing)
         pillView.showsPageMenu = !isLibraryVisible
@@ -934,39 +948,21 @@ extension BrowserRootViewController {
         guard interfaceMode == .nonDuoPhone, chromePlacement != .regular else { return }
         let showsTopBar = shouldShowNonDuoTopBar
         let isOverlay = isNonDuoChromeOverlay
-        let hideBottomButtons = isOverlay || chromeController.state.pill == .minified || chromeController.state.rail == .hidden
         topBarView.isHidden = !showsTopBar
         topBarView.showsBackgroundBar = !showsTopBar
         verticalTabBarView.isHidden = true
-        let hideLeading = hideBottomButtons || isLibraryVisible || bottomLeadingStack.arrangedSubviews.isEmpty
-        let hideTrailing = hideBottomButtons || bottomTrailingStack.arrangedSubviews.isEmpty
-        applyBottomChromeVisibility(
-            isPortrait: false,
-            isOverlay: isOverlay,
-            hideBottomButtons: hideBottomButtons,
-            hideLeading: hideLeading,
-            hideTrailing: hideTrailing
-        )
+        applySharedBottomChrome(isPortrait: false, isOverlay: isOverlay)
     }
 
     /// Single visibility owner for Mode 4 (Duo inner / iPad portrait) bottom chrome plus vertical tab bar.
     func applyPortraitChromeVisibility() {
         guard interfaceMode == .duoInnerOrPadPortrait else { return }
         let isOverlay = isPortraitChromeOverlay
-        let hideBottomButtons = isOverlay || chromeController.state.pill == .minified || chromeController.state.rail == .hidden
         topBarView.isHidden = true
         railView.isHidden = true
         tabStripView.isHidden = true
         // Library hides the leading stack so the pill can expand to the edge.
-        let hideLeading = hideBottomButtons || isLibraryVisible || bottomLeadingStack.arrangedSubviews.isEmpty
-        let hideTrailing = hideBottomButtons || bottomTrailingStack.arrangedSubviews.isEmpty
-        applyBottomChromeVisibility(
-            isPortrait: true,
-            isOverlay: isOverlay,
-            hideBottomButtons: hideBottomButtons,
-            hideLeading: hideLeading,
-            hideTrailing: hideTrailing
-        )
+        applySharedBottomChrome(isPortrait: true, isOverlay: isOverlay)
         let freshTabs = TabOverviewViewController.tabs(overviewItems(), in: overviewMode)
         verticalTabBarView.showsNewTabButton = false
         verticalTabBarView.render(tabs: freshTabs, selectedID: selectedTabID)

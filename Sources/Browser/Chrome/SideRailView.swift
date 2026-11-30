@@ -324,6 +324,7 @@ final class SideRailView: UIView {
     }
 
     func setRailState(_ rail: RailState, pill _: PillState, animated: Bool) {
+        // Rapid toggles restart from current presentation; completion converges to final model state.
         guard rail != lastAppliedRail else { return }
         let update = { [weak self] in
             guard let self else { return }
@@ -343,8 +344,16 @@ final class SideRailView: UIView {
                 delay: 0,
                 usingSpringWithDamping: 0.85,
                 initialSpringVelocity: 0.5,
-                options: [.curveEaseInOut, .allowUserInteraction],
-                animations: update
+                options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState],
+                animations: update,
+                completion: { [weak self] _ in
+                    guard let self else { return }
+                    let show = (self.lastAppliedRail == .visible)
+                    self.topStack.alpha = show ? 1 : 0
+                    self.bottomStack.alpha = show ? 1 : 0
+                    self.topStack.transform = show ? .identity : CGAffineTransform(translationX: 30, y: 0)
+                    self.bottomStack.transform = show ? .identity : CGAffineTransform(translationX: 30, y: 0)
+                }
             )
         } else {
             update()
