@@ -170,6 +170,8 @@ final class TabCardCell: UICollectionViewCell, UIGestureRecognizerDelegate {
         hostLabel.text = host ?? ""
         hostLabel.isHidden = host?.isEmpty ?? true
 
+        // Provider supplies an image for every card; placeholder survives only
+        // for detached tests plus memory-warning clears before refetch.
         if let preview {
             previewImageView.image = preview
             previewImageView.isHidden = false

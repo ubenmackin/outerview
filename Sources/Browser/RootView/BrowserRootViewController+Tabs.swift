@@ -272,6 +272,11 @@ extension BrowserRootViewController {
             endFind()
         }
         guard tabs.contains(where: { $0.id == id }) else { return }
+        // Preserve last pixels before the hierarchy swaps; evicted tabs keep
+        // real images while unvisited tabs never allocate a page here.
+        if let outgoing = selectedTabID, outgoing != id, tabPool.isLive(id: outgoing) {
+            capturePreview(for: outgoing)
+        }
         selectedTabID = id
         if let index = tabs.firstIndex(where: { $0.id == id }) {
             tabs[index].lastActiveAt = Date()

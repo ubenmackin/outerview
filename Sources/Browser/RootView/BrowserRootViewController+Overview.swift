@@ -15,6 +15,11 @@ extension BrowserRootViewController {
     func setOverviewVisible(_ visible: Bool) {
         isOverviewVisible = visible
         if visible {
+            // Refresh the selected tab so the grid reads current pixels.
+            // Missing live pages keep the cached plus synthesized fallback.
+            if let selectedTabID {
+                capturePreview(for: selectedTabID)
+            }
             overviewView.alpha = 1
             overviewView.isHidden = false
             let groups = overviewGroups()
@@ -274,6 +279,10 @@ extension BrowserRootViewController {
         boundListenerPages[id] = nil
         lastCommittedURLByTab[id] = nil
         forcedStartPageTabs.remove(id)
+        // Closed tabs release pixels; eviction never routes through here
+        // so evicted tabs retain their stored images for the grid.
+        screenshotTabPreviews[id] = nil
+        overviewController.removePreview(for: id)
     }
 }
 
