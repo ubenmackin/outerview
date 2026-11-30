@@ -277,4 +277,68 @@ final class TopBarScrollTests: XCTestCase {
         XCTAssertEqual(root.railView.applyCount, baseCount + 1)
         XCTAssertEqual(root.railView.lastAppliedRail, .hidden)
     }
+
+    private func makeCompactRoot() throws -> (parent: UIViewController, root: BrowserRootViewController) {
+        let database = try OuterViewDatabase(inMemory: true)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let root = BrowserRootViewController(database: database, defaults: defaults)
+        let parent = UIViewController()
+        TestWindow.attach(parent)
+        parent.addChild(root)
+        root.traitOverrides.horizontalSizeClass = .compact
+        parent.view.addSubview(root.view)
+        root.view.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            root.view.leadingAnchor.constraint(equalTo: parent.view.leadingAnchor),
+            root.view.trailingAnchor.constraint(equalTo: parent.view.trailingAnchor),
+            root.view.topAnchor.constraint(equalTo: parent.view.topAnchor),
+            root.view.bottomAnchor.constraint(equalTo: parent.view.bottomAnchor)
+        ])
+        root.didMove(toParent: parent)
+        root.view.layoutIfNeeded()
+        parent.view.layoutIfNeeded()
+        let tabs: [TabRecord] = [TabRecord(isPrivate: false), TabRecord(isPrivate: false)]
+        root.tabs = tabs
+        root.selectedTabID = tabs.first?.id
+        root.applyChromePlacement(for: .compact)
+        root.applyChromeViews(animated: false)
+        root.view.layoutIfNeeded()
+        return (parent, root)
+    }
+
+    /// Rapid direction reversals must not crash or strand animators;
+    /// final chrome always matches the pure FSM after settling.
+    func testRapidWiggleDoesNotCrashAndConverges() throws {
+        let regular = try makeRegularRoot()
+        let compact = try makeCompactRoot()
+        for (root, label) in [(regular.root, "regular"), (compact.root, "compact")] {
+            var expected = ChromeStateController()
+            for index in 0 ..< 100 {
+                let delta: CGFloat = index % 2 == 0 ? 20 : -20
+                _ = expected.handle(.scroll(offsetDelta: delta))
+                root.handleScrollDelta(delta)
+            }
+            root.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.7))
+            root.view.layoutIfNeeded()
+            XCTAssertEqual(root.chromeController.state, expected.state, "\(label) diverges from FSM")
+            XCTAssertNil(root.pillAnimator, "\(label) pill animator stranded")
+            XCTAssertNil(root.topBarAnimator, "\(label) top-bar animator stranded")
+        }
+    }
+
+    /// Back-to-back minify plus restore must interrupt cleanly and land
+    /// on the final expanded geometry with no stranded animator.
+    func testInterruptedPillMorphEnforcesFinalState() throws {
+        let fixture = try makeRegularRoot()
+        let root = fixture.root
+        root.handleScrollDelta(24)
+        root.handleScrollDelta(-32)
+        XCTAssertEqual(root.chromeController.state.pill, .expanded)
+        root.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.7))
+        root.view.layoutIfNeeded()
+        XCTAssertEqual(root.pillHeightConstraint?.constant, AddressBarView.expandedHeight)
+        XCTAssertNil(root.pillAnimator)
+    }
 }

@@ -37,9 +37,7 @@ extension BrowserRootViewController {
                 selectedGroupID: validFilter
             )
             if chromePlacement == .regular {
-                topBarAnimator?.stopAnimation(false)
-                topBarAnimator?.finishAnimation(at: .current)
-                topBarAnimator = nil
+                interruptTopBarAnimator()
                 updateToolbarVisibility(for: chromeController.state)
                 refreshStatusBarAppearanceIfNeeded()
             }

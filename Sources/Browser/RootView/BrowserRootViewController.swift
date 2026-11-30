@@ -359,9 +359,7 @@ final class BrowserRootViewController: UIViewController {
     }
 
     private func applyCompactChromePlacement(isNonDuo: Bool, isPortrait: Bool) {
-        topBarAnimator?.stopAnimation(false)
-        topBarAnimator?.finishAnimation(at: .current)
-        topBarAnimator = nil
+        interruptTopBarAnimator()
         if pillView.superview !== view {
             NSLayoutConstraint.deactivate([
                 pillSlotLeadingConstraint,
@@ -552,6 +550,8 @@ final class BrowserRootViewController: UIViewController {
     var startPageTopToBarConstraint: NSLayoutConstraint?
     var pillAnimator: UIViewPropertyAnimator?
     var topBarAnimator: UIViewPropertyAnimator?
+    /// Reentrancy guard around scroll-driven chrome application; reentrant deltas during programmatic offset plus layout are ignored.
+    var isApplyingChrome = false
     /// Live horizontal pill-switch session plus its settle animator. Stored on
     /// the instance so gestures never outlive the controller via a global.
     var horizontalSwitchSession: HorizontalSwitchSession?

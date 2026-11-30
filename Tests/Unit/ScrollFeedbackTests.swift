@@ -201,4 +201,48 @@ final class ScrollFeedbackTests: XCTestCase {
         proxy.scrollViewDidEndDecelerating(scrollView)
         XCTAssertEqual(settledCount, 2)
     }
+
+    /// Ignored deltas during chrome application still resync the baseline,
+    /// so the next real delta stays incremental; the root guard drops
+    /// reentrant input without spawning a nested animator.
+    func testReentrantDeltaDuringApplyIsIgnored() throws {
+        let proxy = ChromeScrollProxy()
+        let scrollView = StubScrollView()
+        setOffsetY(0, on: scrollView)
+        proxy.attach(to: scrollView)
+        scrollView.stubDragging = true
+        var deltas: [CGFloat] = []
+        // Ignore phase drops deltas while baseline still resyncs.
+        proxy.onScrollDelta = { _ in }
+
+        setOffsetY(100, on: scrollView)
+        proxy.scrollViewDidScroll(scrollView)
+        XCTAssertTrue(deltas.isEmpty)
+
+        // Flow phase resumes incremental deltas after reset.
+        proxy.onScrollDelta = { delta in deltas.append(delta) }
+        setOffsetY(110, on: scrollView)
+        proxy.scrollViewDidScroll(scrollView)
+        XCTAssertEqual(deltas, [10])
+
+        let database = try OuterViewDatabase(inMemory: true)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let root = BrowserRootViewController(database: database, defaults: defaults)
+        let parent = UIViewController()
+        TestWindow.attach(parent)
+        parent.addChild(root)
+        root.traitOverrides.horizontalSizeClass = .compact
+        parent.view.addSubview(root.view)
+        root.view.layoutIfNeeded()
+        let before = root.chromeController.state
+        root.isApplyingChrome = true
+        root.handleScrollDelta(20)
+        root.handleDragBegan()
+        XCTAssertEqual(root.chromeController.state, before)
+        XCTAssertNil(root.pillAnimator)
+        XCTAssertNil(root.topBarAnimator)
+        root.isApplyingChrome = false
+        root.handleScrollDelta(20)
+        XCTAssertFalse(root.isApplyingChrome)
+    }
 }

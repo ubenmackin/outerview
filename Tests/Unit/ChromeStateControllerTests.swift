@@ -5,6 +5,7 @@
 
 import CoreGraphics
 @testable import OuterView
+import UIKit
 import XCTest
 
 /// Exhaustive table of input sequences → final rail/pill for every branch of
@@ -413,5 +414,54 @@ final class ChromeStateControllerTests: XCTestCase {
         _ = controller.handle(Self.down(30))
         XCTAssertEqual(copy.state, ChromeState(rail: .visible, pill: .expanded))
         XCTAssertEqual(controller.state, ChromeState(rail: .hidden, pill: .minified))
+    }
+
+    @MainActor
+    func testRapidRailTogglesConvergeToFinalState() {
+        // Rapid alternating toggles converge; final values match the last rail.
+        let rail = SideRailView(frame: TestWindow.defaultFrame)
+        TestWindow.attach(rail)
+        rail.setItems(prefix: [.back {}], suffix: [.tabs {}])
+        rail.layoutIfNeeded()
+        for index in 0 ..< 20 {
+            let next: RailState = index % 2 == 0 ? .visible : .hidden
+            rail.setRailState(next, pill: .expanded, animated: true)
+        }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.7))
+        rail.layoutIfNeeded()
+        XCTAssertEqual(rail.lastAppliedRail, .hidden)
+        XCTAssertEqual(rail.applyCount, 20)
+        let stacks = rail.subviews.compactMap { $0 as? UIStackView }
+        XCTAssertEqual(stacks.count, 2)
+        for stack in stacks {
+            XCTAssertEqual(stack.alpha, 0)
+            XCTAssertEqual(stack.transform, CGAffineTransform(translationX: 30, y: 0))
+        }
+        let probe = CGPoint(x: stacks[0].frame.midX, y: stacks[0].frame.midY)
+        XCTAssertFalse(rail.point(inside: probe, with: nil))
+    }
+
+    @MainActor
+    func testRailSpringUsesBeginFromCurrentState() {
+        // Interrupted spring restarts from presentation; completion enforces final values.
+        // Rail spring uses [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState].
+        XCTAssertEqual(BrowserRootViewController.railHideDuration, 0.25, accuracy: 0.001)
+        let rail = SideRailView(frame: TestWindow.defaultFrame)
+        TestWindow.attach(rail)
+        rail.setItems(prefix: [.back {}], suffix: [.tabs {}])
+        rail.layoutIfNeeded()
+        rail.setRailState(.hidden, pill: .expanded, animated: true)
+        rail.setRailState(.visible, pill: .expanded, animated: true)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.7))
+        rail.layoutIfNeeded()
+        XCTAssertEqual(rail.lastAppliedRail, .visible)
+        let stacks = rail.subviews.compactMap { $0 as? UIStackView }
+        XCTAssertEqual(stacks.count, 2)
+        for stack in stacks {
+            XCTAssertEqual(stack.alpha, 1)
+            XCTAssertEqual(stack.transform, .identity)
+        }
+        let probe = CGPoint(x: stacks[0].frame.midX, y: stacks[0].frame.midY)
+        XCTAssertTrue(rail.point(inside: probe, with: nil))
     }
 }
