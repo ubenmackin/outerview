@@ -58,6 +58,8 @@ extension BrowserRootViewController {
     func bootstrap(from session: (tabs: [TabRecord], selected: UUID?)) -> Bool {
         guard !session.tabs.isEmpty else { return false }
         tabs = session.tabs
+        // Drop orphaned disk previews so closed tabs leave no recoverable pixels.
+        TabPreviewStore.purgeOrphans(keeping: Set(tabs.map(\.id)))
         for record in tabs {
             tabPool.reserve(record)
         }
@@ -116,6 +118,22 @@ extension BrowserRootViewController {
             logPersistenceError(error, operation: "saveSession")
         }
         if background {
+            // Rejected schemes never generate pixels; scrub so the strip
+            // never reloads the bad URL from persistence.
+            guard let url = record.url, URLNormalizer.isLoadable(url) else {
+                record.url = nil
+                record.title = nil
+                if isOverviewVisible {
+                    overviewController.setItems(overviewItems(), selectedID: selectedTabID)
+                }
+                updateTabStrip()
+                return
+            }
+            TabPreviewLoader.shared.enqueue(url: url, for: record.id, isPrivate: resolvedIsPrivate) { [weak self] image in
+                guard let self, let image else { return }
+                self.screenshotTabPreviews[record.id] = image
+                self.overviewController.setPreview(image, for: record.id)
+            }
             if isOverviewVisible {
                 overviewController.setItems(overviewItems(), selectedID: selectedTabID)
             }
@@ -136,6 +154,11 @@ extension BrowserRootViewController {
             let record = TabRecord(url: url, isPrivate: isPrivate, groupId: currentGroupId)
             tabs.append(record)
             tabPool.create(record)
+            TabPreviewLoader.shared.enqueue(url: url, for: record.id, isPrivate: isPrivate) { [weak self] image in
+                guard let self, let image else { return }
+                self.screenshotTabPreviews[record.id] = image
+                self.overviewController.setPreview(image, for: record.id)
+            }
         }
         do {
             try tabStore?.saveSession(tabs: tabs, selected: selectedTabID)
@@ -160,16 +183,26 @@ extension BrowserRootViewController {
         setOverviewMode(.standard)
         overviewController.setGroupFilter(groupId)
         var firstRecordID: UUID?
+        var trailingRecords: [(url: URL, id: UUID)] = []
         for url in loadable {
             let record = TabRecord(url: url, isPrivate: false, groupId: groupId)
             tabs.append(record)
             tabPool.create(record)
             if firstRecordID == nil {
                 firstRecordID = record.id
+            } else {
+                trailingRecords.append((url: url, id: record.id))
             }
         }
         if let firstRecordID {
             selectTab(id: firstRecordID)
+        }
+        for trailing in trailingRecords {
+            TabPreviewLoader.shared.enqueue(url: trailing.url, for: trailing.id, isPrivate: false) { [weak self] image in
+                guard let self, let image else { return }
+                self.screenshotTabPreviews[trailing.id] = image
+                self.overviewController.setPreview(image, for: trailing.id)
+            }
         }
         do {
             try tabStore.saveSession(tabs: tabs, selected: selectedTabID)

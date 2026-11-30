@@ -1,0 +1,150 @@
+// TabOverview — Single offscreen preview renderer.
+
+import UIKit
+import WebKit
+
+@MainActor
+final class TabPreviewLoader: NSObject {
+    nonisolated static let queueLimit = 10
+
+    static let shared = TabPreviewLoader()
+
+    private struct PendingRequest {
+        let url: URL
+        let id: UUID
+        let isPrivate: Bool
+        let completion: @MainActor (UIImage?) -> Void
+    }
+
+    private var queue: [PendingRequest] = []
+    private var activeWebView: WKWebView?
+    private var activeRequest: PendingRequest?
+
+    override init() {
+        super.init()
+    }
+
+    func enqueue(
+        url: URL,
+        for id: UUID,
+        isPrivate: Bool,
+        completion: @escaping @MainActor (UIImage?) -> Void = { @MainActor (_: UIImage?) in }
+    ) {
+        // Rejected schemes never generate pixels; resolve empty for fallback.
+        guard URLNormalizer.isLoadable(url) else {
+            Task { @MainActor in completion(nil) }
+            return
+        }
+        // Bound the backlog so burst opens cannot pin WebContent behind the grid.
+        while queue.count >= Self.queueLimit {
+            queue.removeFirst()
+        }
+        queue.append(PendingRequest(url: url, id: id, isPrivate: isPrivate, completion: completion))
+        pump()
+    }
+
+    private func pump() {
+        guard activeRequest == nil, !queue.isEmpty else { return }
+        let next = queue.removeFirst()
+        activeRequest = next
+        // Rejected schemes never generate pixels; finish empty without loading.
+        guard URLNormalizer.isLoadable(next.url) else {
+            finishActive(with: nil)
+            return
+        }
+        let configuration = WKWebViewConfiguration()
+        // Ephemeral store keeps private previews out of the shared disk cache.
+        configuration.websiteDataStore = next.isPrivate ? .nonPersistent() : .default()
+        let webView = WKWebView(
+            frame: CGRect(origin: .zero, size: TabPreviewStore.previewSize),
+            configuration: configuration
+        )
+        // Never added to any view hierarchy; pixels only leave via snapshot.
+        webView.navigationDelegate = self
+        activeWebView = webView
+        webView.load(URLRequest(url: next.url))
+    }
+
+    private func finishActive(with image: UIImage?) {
+        guard let current = activeRequest else {
+            activeWebView = nil
+            return
+        }
+        activeRequest = nil
+        let webView = activeWebView
+        activeWebView = nil
+        webView?.navigationDelegate = nil
+        webView?.stopLoading()
+        let completion = current.completion
+        Task { @MainActor in
+            completion(image)
+        }
+        pump()
+    }
+}
+
+extension TabPreviewLoader: WKNavigationDelegate {
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+    ) {
+        // Rejected schemes never generate pixels; cancel before commit.
+        guard URLNormalizer.isLoadable(navigationAction.request.url) else {
+            decisionHandler(.cancel)
+            if activeWebView === webView {
+                finishActive(with: nil)
+            }
+            return
+        }
+        guard activeWebView === webView else {
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
+    ) {
+        // Redirects can swap schemes post-commit; re-check before pixels.
+        guard URLNormalizer.isLoadable(navigationResponse.response.url) else {
+            decisionHandler(.cancel)
+            if activeWebView === webView {
+                finishActive(with: nil)
+            }
+            return
+        }
+        guard activeWebView === webView else {
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didFinish _: WKNavigation!) {
+        // Snapshot after commit so the card shows rendered pixels, not white.
+        Task { @MainActor [weak self, weak webView] in
+            guard let self, let webView, self.activeWebView === webView else { return }
+            let configuration = WKSnapshotConfiguration()
+            do {
+                let image = try await webView.takeSnapshot(configuration: configuration)
+                self.finishActive(with: image)
+            } catch {
+                self.finishActive(with: nil)
+            }
+        }
+    }
+
+    func webView(_: WKWebView, didFail _: WKNavigation!, withError _: Error) {
+        // Failed previews resolve empty; the grid falls back to synthesis.
+        finishActive(with: nil)
+    }
+
+    func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError _: Error) {
+        // Provisional failures never retry here; selection owns the live load.
+        finishActive(with: nil)
+    }
+}

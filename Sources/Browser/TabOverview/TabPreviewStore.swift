@@ -6,6 +6,70 @@ import UIKit
 final class TabPreviewStore {
     nonisolated static let previewSize = CGSize(width: 320, height: 440)
 
+    /// Disk location for one tab's persisted preview, namespaced by tab ID.
+    nonisolated static func diskURL(for id: UUID) -> URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        return base.appendingPathComponent("tabPreviews", isDirectory: true)
+            .appendingPathComponent(id.uuidString + ".jpg")
+    }
+
+    nonisolated static func loadFromDisk(for id: UUID) -> UIImage? {
+        let url = diskURL(for: id)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return UIImage(contentsOfFile: url.path)
+    }
+
+    /// Private tabs never touch disk: callers skip save plus load for private ids,
+    /// so incognito pixels stay memory-only and never reach the file system.
+    nonisolated static func saveToDisk(_ image: UIImage, for id: UUID) {
+        guard let data = image.jpegData(compressionQuality: 0.8) else { return }
+        let url = diskURL(for: id)
+        do {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try data.write(to: url, options: .atomic)
+        } catch {
+            return
+        }
+    }
+
+    /// Private tabs never touch disk, so deleting a private id is a no-op;
+    /// missing files simply have nothing to remove.
+    nonisolated static func deleteFromDisk(for id: UUID) {
+        do {
+            try FileManager.default.removeItem(at: diskURL(for: id))
+        } catch {
+            return
+        }
+    }
+
+    /// Launch sweep drops orphaned files whose ids left the strip.
+    /// Private tabs never touch disk, so only live standard ids need keeping.
+    nonisolated static func purgeOrphans(keeping liveIDs: Set<UUID>) {
+        let base = diskURL(for: UUID()).deletingLastPathComponent()
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(
+                at: base, includingPropertiesForKeys: nil
+            )
+        } catch {
+            return
+        }
+        for file in files where file.pathExtension.lowercased() == "jpg" {
+            let stem = file.deletingPathExtension().lastPathComponent
+            guard let id = UUID(uuidString: stem), liveIDs.contains(id) else {
+                do {
+                    try FileManager.default.removeItem(at: file)
+                } catch {
+                    continue
+                }
+                continue
+            }
+        }
+    }
+
     /// Evicted tabs have no pixels to capture, so the fallback mirrors
     /// the Start Page layout to keep the grid recognizable without placeholders.
     nonisolated static func synthesizedPreview(host: String?, title: String?) -> UIImage {

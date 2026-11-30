@@ -817,6 +817,69 @@ final class TabOverviewViewController: UIViewController {
         emptyLabel.isHidden = !visibleItems.isEmpty
     }
 
+    @objc
+    private func handleMemoryWarning() {
+        clearPreviews()
+    }
+
+    /// Mirrors the owner's mode-first splice so the grid model already
+    /// matches the persisted order before the drop animation completes.
+    func applyLocalReorder(orderedIDs: [UUID]) {
+        allTabs = Self.spliceTabItems(
+            current: allTabs,
+            orderedIDs: orderedIDs,
+            isPrivate: mode.isPrivate
+        )
+        updatePickerBar()
+    }
+
+    func closeTab(id: UUID) {
+        guard let index = allTabs.firstIndex(where: { $0.id == id }) else { return }
+        allTabs.remove(at: index)
+        removePreview(for: id)
+        if allTabs.isEmpty {
+            let replacement = Self.fallbackTab(mode: mode)
+            allTabs.append(replacement)
+            selectedID = replacement.id
+            updatePickerBar()
+            collectionView.reloadData()
+            updateEmptyState()
+            delegate?.tabOverview(self, didCloseTab: id, replacementIfEmpty: replacement)
+            return
+        }
+        selectedID = Self.selectionAfterClosing(
+            closedID: id, remainingTabs: allTabs, selectedID: selectedID
+        )
+        updatePickerBar()
+        collectionView.reloadData()
+        updateEmptyState()
+        delegate?.tabOverview(self, didCloseTab: id, replacementIfEmpty: nil)
+    }
+
+    /// Confirm sheet for closing all tabs in the current mode. Internal
+    /// because the picker extension presents it from the rail ellipsis menu.
+    func showCloseAllSheet() {
+        guard presentedViewController == nil else { return }
+        let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "Close All Tabs", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            self.delegate?.tabOverviewDidRequestCloseAll(self, in: self.mode)
+        })
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(
+                x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0
+            )
+            popover.permittedArrowDirections = []
+        }
+        present(sheet, animated: true)
+    }
+}
+
+/// Preview cache stays in an extension to keep the main class body
+/// under the length limit; request plus drag deferral behavior unchanged.
+extension TabOverviewViewController {
     func previewImage(for id: UUID) -> UIImage? {
         previewCache.object(forKey: id as NSUUID)
     }
@@ -826,10 +889,20 @@ final class TabOverviewViewController: UIViewController {
             removePreview(for: id)
             return
         }
+        // Background commits arrive through the shared capture path;
+        // repaint the matching card now unless a drag defers reloads.
         let prepared = downsampledPreview(image)
         let cost = Self.pixelCost(for: prepared)
         previewCache.setObject(prepared, forKey: id as NSUUID, cost: cost)
         previewIDs.insert(id)
+        if isDragReordering || collectionView.hasActiveDrag || collectionView.hasActiveDrop {
+            pendingPreviewIDs.insert(id)
+            return
+        }
+        for (index, item) in visibleItems.enumerated() where item.id == id {
+            collectionView.reloadItems(at: [IndexPath(item: index, section: 0)])
+            break
+        }
     }
 
     func removePreview(for id: UUID) {
@@ -853,11 +926,6 @@ final class TabOverviewViewController: UIViewController {
                 previewIDs.remove(id)
             }
         }
-    }
-
-    @objc
-    private func handleMemoryWarning() {
-        clearPreviews()
     }
 
     private func downsampledPreview(_ image: UIImage) -> UIImage {
@@ -915,59 +983,5 @@ final class TabOverviewViewController: UIViewController {
                 }
             }
         }
-    }
-
-    /// Mirrors the owner's mode-first splice so the grid model already
-    /// matches the persisted order before the drop animation completes.
-    func applyLocalReorder(orderedIDs: [UUID]) {
-        allTabs = Self.spliceTabItems(
-            current: allTabs,
-            orderedIDs: orderedIDs,
-            isPrivate: mode.isPrivate
-        )
-        updatePickerBar()
-    }
-
-    func closeTab(id: UUID) {
-        guard let index = allTabs.firstIndex(where: { $0.id == id }) else { return }
-        allTabs.remove(at: index)
-        removePreview(for: id)
-        if allTabs.isEmpty {
-            let replacement = Self.fallbackTab(mode: mode)
-            allTabs.append(replacement)
-            selectedID = replacement.id
-            updatePickerBar()
-            collectionView.reloadData()
-            updateEmptyState()
-            delegate?.tabOverview(self, didCloseTab: id, replacementIfEmpty: replacement)
-            return
-        }
-        selectedID = Self.selectionAfterClosing(
-            closedID: id, remainingTabs: allTabs, selectedID: selectedID
-        )
-        updatePickerBar()
-        collectionView.reloadData()
-        updateEmptyState()
-        delegate?.tabOverview(self, didCloseTab: id, replacementIfEmpty: nil)
-    }
-
-    /// Confirm sheet for closing all tabs in the current mode. Internal
-    /// because the picker extension presents it from the rail ellipsis menu.
-    func showCloseAllSheet() {
-        guard presentedViewController == nil else { return }
-        let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "Close All Tabs", style: .destructive) { [weak self] _ in
-            guard let self else { return }
-            self.delegate?.tabOverviewDidRequestCloseAll(self, in: self.mode)
-        })
-        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        if let popover = sheet.popoverPresentationController {
-            popover.sourceView = view
-            popover.sourceRect = CGRect(
-                x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0
-            )
-            popover.permittedArrowDirections = []
-        }
-        present(sheet, animated: true)
     }
 }
