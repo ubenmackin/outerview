@@ -637,7 +637,7 @@ extension BrowserRootViewController {
                 )
             ],
             suffix: [
-                .newTab { [weak self] in self?.createNewTab() },
+                .newTab { [weak self] in self?.createNewTabInCurrentScope() },
                 tabAction
             ]
         )

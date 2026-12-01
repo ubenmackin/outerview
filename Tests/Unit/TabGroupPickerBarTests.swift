@@ -1,9 +1,7 @@
-//
-//  TabGroupPickerBarTests.swift
-//  OuterViewTests
-//
+// Tests — Layout, expansion, scrolling, and selection derivation coverage for TabGroupPickerBar.
 
 @testable import OuterView
+import UIKit
 import XCTest
 
 final class TabGroupPickerBarTests: XCTestCase {
@@ -120,13 +118,113 @@ final class TabGroupPickerBarTests: XCTestCase {
         let initialPillMinX = bar.slidingPillView.frame.minX
         XCTAssertGreaterThan(initialPillMinX, 50)
 
-        // Simulate release / scrub end: render is called again with the active state
         bar.render(state: state(isPrivate: false, standardCount: 2))
         parent.layoutIfNeeded()
 
-        // Pill must maintain its centered alignment over button 1 rather than jumping back to top-left
         XCTAssertEqual(bar.activeIndex, 1)
         XCTAssertEqual(bar.slidingPillView.frame.minX, initialPillMinX, accuracy: 1)
         XCTAssertEqual(bar.slidingPillView.frame.minY, 4, accuracy: 1)
+    }
+
+    @MainActor
+    func testPickerBarExpandsAsGroupsAreAddedAndMovesActivePill() {
+        let bar = TabGroupPickerBar()
+        let parent = UIView(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
+        parent.addSubview(bar)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            bar.centerXAnchor.constraint(equalTo: parent.centerXAnchor),
+            bar.bottomAnchor.constraint(equalTo: parent.bottomAnchor, constant: -16),
+            bar.leadingAnchor.constraint(greaterThanOrEqualTo: parent.leadingAnchor, constant: 16),
+            bar.trailingAnchor.constraint(lessThanOrEqualTo: parent.trailingAnchor, constant: -16)
+        ])
+
+        bar.render(state: state(isPrivate: false, standardCount: 2, groups: []))
+        parent.layoutIfNeeded()
+        let twoSegmentWidth = bar.bounds.width
+
+        let workID = UUID()
+        bar.render(
+            state: state(
+                isPrivate: false,
+                selectedGroupID: workID,
+                standardCount: 2,
+                groups: [capsule(workID, title: "Work", count: 0)]
+            )
+        )
+        parent.layoutIfNeeded()
+        let threeSegmentWidth = bar.bounds.width
+
+        XCTAssertGreaterThan(threeSegmentWidth, twoSegmentWidth)
+        XCTAssertEqual(bar.activeIndex, 2)
+        let workButton = bar.segmentButtons[2]
+        let expectedFrame = workButton.convert(workButton.bounds, to: bar.slidingPillView.superview)
+        XCTAssertEqual(bar.slidingPillView.frame.midX, expectedFrame.midX, accuracy: 1)
+    }
+
+    @MainActor
+    func testPickerBarScrollsHorizontallyWhenManyGroupsOverflow() {
+        let bar = TabGroupPickerBar()
+        let parent = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        parent.addSubview(bar)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            bar.centerXAnchor.constraint(equalTo: parent.centerXAnchor),
+            bar.bottomAnchor.constraint(equalTo: parent.bottomAnchor, constant: -16),
+            bar.leadingAnchor.constraint(greaterThanOrEqualTo: parent.leadingAnchor, constant: 16),
+            bar.trailingAnchor.constraint(lessThanOrEqualTo: parent.trailingAnchor, constant: -16)
+        ])
+
+        let groupItems = (1 ... 7).map { idx in
+            capsule(UUID(), title: "Workspace \(idx)", count: idx)
+        }
+        let lastGroupID = groupItems.last?.id
+        bar.render(
+            state: state(
+                isPrivate: false,
+                selectedGroupID: lastGroupID,
+                standardCount: 3,
+                groups: groupItems
+            )
+        )
+        parent.layoutIfNeeded()
+
+        XCTAssertLessThanOrEqual(bar.bounds.width, 390 - 32 + 0.5)
+        XCTAssertTrue(bar.isOverflowing)
+        XCTAssertTrue(bar.scrollView.isScrollEnabled)
+        XCTAssertGreaterThan(bar.scrollView.contentOffset.x, 0)
+    }
+
+    @MainActor
+    func testCapsuleExpandsAndScrolls() {
+        let bar = TabGroupPickerBar()
+        let parent = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        parent.addSubview(bar)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            bar.centerXAnchor.constraint(equalTo: parent.centerXAnchor),
+            bar.bottomAnchor.constraint(equalTo: parent.bottomAnchor, constant: -16),
+            bar.leadingAnchor.constraint(greaterThanOrEqualTo: parent.leadingAnchor, constant: 16),
+            bar.trailingAnchor.constraint(lessThanOrEqualTo: parent.trailingAnchor, constant: -16)
+        ])
+        let groupItems = (1 ... 6).map { idx in
+            capsule(UUID(), title: "Project \(idx)", count: idx)
+        }
+        let lastGroupID = groupItems.last?.id
+        bar.render(
+            state: state(
+                isPrivate: false,
+                selectedGroupID: lastGroupID,
+                standardCount: 3,
+                groups: groupItems
+            )
+        )
+        parent.layoutIfNeeded()
+        XCTAssertTrue(bar.isOverflowing)
+        XCTAssertTrue(bar.scrollView.isScrollEnabled)
+        XCTAssertGreaterThan(bar.scrollView.contentOffset.x, 0)
+        let activeButton = bar.segmentButtons[bar.activeIndex]
+        let expectedFrame = activeButton.convert(activeButton.bounds, to: bar.slidingPillView.superview)
+        XCTAssertEqual(bar.slidingPillView.frame.midX, expectedFrame.midX, accuracy: 1.0)
     }
 }

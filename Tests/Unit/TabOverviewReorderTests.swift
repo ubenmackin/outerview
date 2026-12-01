@@ -136,4 +136,34 @@ final class TabOverviewReorderTests: XCTestCase {
         )
         XCTAssertEqual(spliced, [s3, s1, s2])
     }
+
+    func testCloseOtherStaysInScope() {
+        let keepGroup = UUID()
+        let otherGroup = UUID()
+        let keepID = UUID()
+        let sameScopeID = UUID()
+        let otherGroupID = UUID()
+        let ungroupedID = UUID()
+        let privateID = UUID()
+        let allTabs = [
+            TabOverviewItem(id: keepID, title: "Keep", host: "example.com", url: nil, isPrivate: false, groupId: keepGroup),
+            TabOverviewItem(id: sameScopeID, title: "Same", host: "example.com", url: nil, isPrivate: false, groupId: keepGroup),
+            TabOverviewItem(id: otherGroupID, title: "Other", host: "example.com", url: nil, isPrivate: false, groupId: otherGroup),
+            TabOverviewItem(id: ungroupedID, title: "Plain", host: "example.com", url: nil, isPrivate: false, groupId: nil),
+            TabOverviewItem(id: privateID, title: "Locked", host: "example.com", url: nil, isPrivate: true, groupId: nil)
+        ]
+        let scope = TabScope.group(keepGroup)
+        let idsToClose = Set(
+            TabOverviewViewController.tabsInScope(allTabs, scope: scope)
+                .filter { $0.id != keepID }
+                .map(\.id)
+        )
+        XCTAssertEqual(idsToClose, [sameScopeID])
+        let remaining = allTabs.filter { !idsToClose.contains($0.id) }
+        XCTAssertTrue(remaining.contains(where: { $0.id == keepID }))
+        XCTAssertTrue(remaining.contains(where: { $0.id == otherGroupID }))
+        XCTAssertTrue(remaining.contains(where: { $0.id == ungroupedID }))
+        XCTAssertTrue(remaining.contains(where: { $0.id == privateID }))
+        XCTAssertFalse(remaining.contains(where: { $0.id == sameScopeID }))
+    }
 }

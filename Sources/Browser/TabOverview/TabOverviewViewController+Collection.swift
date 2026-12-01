@@ -39,7 +39,9 @@ extension TabOverviewViewController: UICollectionViewDataSource, UICollectionVie
     /// so per-tab teardown stays per-tab.
     func closeOtherTabs(keeping keepID: UUID) {
         guard allTabs.contains(where: { $0.id == keepID }) else { return }
-        let idsToClose = Self.tabs(allTabs, in: mode).filter { $0.id != keepID }.map(\.id)
+        let idsToClose = Self.tabsInScope(allTabs, scope: activeScope)
+            .filter { $0.id != keepID }
+            .map(\.id)
         guard !idsToClose.isEmpty else { return }
         showCloseOtherTabsSheet(keeping: keepID, idsToClose: idsToClose)
     }
@@ -93,9 +95,11 @@ extension TabOverviewViewController: UICollectionViewDataSource, UICollectionVie
             )
         }
 
-        actions.append(moveToGroupMenu(forTab: item.id))
+        if !item.isPrivate {
+            actions.append(moveToGroupMenu(forTab: item.id))
+        }
 
-        if Self.tabs(allTabs, in: mode).count > 1 {
+        if Self.tabsInScope(allTabs, scope: activeScope).count > 1 {
             actions.append(
                 UIAction(
                     title: "Close Other Tabs",
@@ -160,7 +164,7 @@ extension TabOverviewViewController: UICollectionViewDragDelegate, UICollectionV
         itemsForBeginning _: UIDragSession,
         at indexPath: IndexPath
     ) -> [UIDragItem] {
-        guard filterQuery.isEmpty, selectedGroupID == nil, indexPath.item < visibleItems.count else { return [] }
+        guard filterQuery.isEmpty, indexPath.item < visibleItems.count else { return [] }
         let tab = visibleItems[indexPath.item]
         let item = UIDragItem(itemProvider: NSItemProvider())
         item.localObject = tab.id
@@ -172,7 +176,7 @@ extension TabOverviewViewController: UICollectionViewDragDelegate, UICollectionV
         dropSessionDidUpdate session: UIDropSession,
         withDestinationIndexPath _: IndexPath?
     ) -> UICollectionViewDropProposal {
-        guard filterQuery.isEmpty, selectedGroupID == nil, session.localDragSession != nil else {
+        guard filterQuery.isEmpty, session.localDragSession != nil else {
             return UICollectionViewDropProposal(operation: .forbidden)
         }
         return UICollectionViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
@@ -182,7 +186,7 @@ extension TabOverviewViewController: UICollectionViewDragDelegate, UICollectionV
         _ collectionView: UICollectionView,
         performDropWith coordinator: UICollectionViewDropCoordinator
     ) {
-        guard filterQuery.isEmpty, selectedGroupID == nil else {
+        guard filterQuery.isEmpty else {
             return
         }
 

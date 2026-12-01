@@ -328,4 +328,25 @@ final class TabStripTests: XCTestCase {
         root.handleSnapshot(newSnapshot, for: tab1.id)
         XCTAssertEqual(root.tabStripView.displayedTabs.first?.title, "Google")
     }
+
+    func testStripFiltersToScope() throws {
+        let database = try OuterViewDatabase(inMemory: true)
+        let root = BrowserRootViewController(database: database)
+        TestWindow.attach(root)
+        root.view.layoutIfNeeded()
+        let active = try XCTUnwrap(root.tabStore?.createGroup(name: "Active"))
+        let inactive = try XCTUnwrap(root.tabStore?.createGroup(name: "Inactive"))
+        root.switchToGroup(active.id)
+        root.createNewTabInCurrentScope()
+        root.switchToStandardMode()
+        root.createNewTabInCurrentScope()
+        let inactiveTab = TabRecord(url: URL(string: "https://example.com/hidden"), title: "Hidden", isPrivate: false, groupId: inactive.id)
+        root.tabs.append(inactiveTab)
+        root.switchToGroup(active.id)
+        root.applyChromePlacement(for: .regular)
+        root.updateTabStrip()
+        XCTAssertFalse(root.tabStripView.displayedTabs.isEmpty)
+        XCTAssertTrue(root.tabStripView.displayedTabs.allSatisfy { $0.groupId == active.id })
+        XCTAssertFalse(root.tabStripView.displayedTabs.contains(where: { $0.groupId == inactive.id }))
+    }
 }

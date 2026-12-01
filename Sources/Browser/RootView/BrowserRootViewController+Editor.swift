@@ -151,6 +151,10 @@ extension BrowserRootViewController {
                 closeBookmarksLibrary()
             }
         case let .openTab(_, _, tabID):
+            if let target = tabs.first(where: { $0.id == tabID }) {
+                let targetScope = TabScope(isPrivate: target.isPrivate, groupID: target.groupId)
+                syncOverviewScope(to: targetScope, animated: false)
+            }
             selectTab(id: tabID)
             endEditing(submitted: true)
             if isLibraryVisible {
@@ -243,10 +247,20 @@ extension BrowserRootViewController {
     func handleQuickActionRouted(_ action: QuickAction) {
         switch action {
         case .newTab:
+            if overviewMode.isPrivate {
+                syncOverviewScope(to: .standard)
+            }
             createNewTab(isPrivate: false)
         case .newPrivateTab:
-            requestPrivateMode { [weak self] in self?.createNewTab(isPrivate: true) }
+            requestPrivateMode { [weak self] in
+                guard let self else { return }
+                self.syncOverviewScope(to: .privateBrowsing)
+                self.createNewTab(isPrivate: true)
+            }
         case let .search(query):
+            if overviewMode.isPrivate {
+                syncOverviewScope(to: .standard)
+            }
             createNewTab(isPrivate: false)
             if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 // Siri input is unbounded; bound centrally to the deep-link cap.

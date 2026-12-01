@@ -128,6 +128,34 @@ final class TabRecord {
     }
 }
 
+/// Isolated tab workspace: Private Browsing, ungrouped Standard tabs, or a named Tab Group.
+enum TabScope: Equatable, Hashable, Sendable {
+    case privateBrowsing
+    case standard
+    case group(UUID)
+
+    var isPrivate: Bool {
+        self == .privateBrowsing
+    }
+
+    var groupID: UUID? {
+        if case let .group(id) = self {
+            return id
+        }
+        return nil
+    }
+
+    init(isPrivate: Bool, groupID: UUID?) {
+        if isPrivate {
+            self = .privateBrowsing
+        } else if let groupID {
+            self = .group(groupID)
+        } else {
+            self = .standard
+        }
+    }
+}
+
 /// Schema for named tab groups; TabStore owns CRUD with 32-char clamp.
 @Model
 final class TabGroup {
@@ -136,12 +164,22 @@ final class TabGroup {
     var id: UUID = UUID()
     var name: String = ""
     var createdAt: Date = Date()
+    var sortOrder: Int = 0
+    var selectedTabId: UUID?
 
-    init(id: UUID = UUID(), name: String, createdAt: Date = Date()) {
+    init(
+        id: UUID = UUID(),
+        name: String,
+        createdAt: Date = Date(),
+        sortOrder: Int = 0,
+        selectedTabId: UUID? = nil
+    ) {
         self.id = id
         // Names clamp at creation so persisted values never exceed the cap.
         self.name = String(name.prefix(Self.maxNameLength))
         self.createdAt = createdAt
+        self.sortOrder = sortOrder
+        self.selectedTabId = selectedTabId
     }
 }
 
@@ -152,14 +190,22 @@ final class TabSession {
     var id: UUID = UUID()
     var tabIds: [UUID] = []
     var selectedTabId: UUID?
+    var selectedUngroupedTabId: UUID?
     /// Comma-joined uuidStrings in strip order; the array-backed store type
     /// does not sync through CloudKit, so this string is the synced order.
     var tabIdsEncoded: String = ""
 
-    init(id: UUID, tabIds: [UUID] = [], selectedTabId: UUID? = nil, tabIdsEncoded: String = "") {
+    init(
+        id: UUID,
+        tabIds: [UUID] = [],
+        selectedTabId: UUID? = nil,
+        selectedUngroupedTabId: UUID? = nil,
+        tabIdsEncoded: String = ""
+    ) {
         self.id = id
         self.tabIds = tabIds
         self.selectedTabId = selectedTabId
+        self.selectedUngroupedTabId = selectedUngroupedTabId
         self.tabIdsEncoded = tabIdsEncoded
     }
 }
