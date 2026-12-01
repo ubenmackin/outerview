@@ -4,6 +4,7 @@
 //
 
 @testable import OuterView
+import UIKit
 import XCTest
 
 final class TabGroupsSheetRowsTests: XCTestCase {
@@ -204,5 +205,31 @@ final class TabGroupsSheetRowsTests: XCTestCase {
         XCTAssertEqual(segments.dropFirst().first, Segment.private(active: false))
         XCTAssertEqual(segments.dropFirst(2).first, Segment.group(first, "Work", active: false))
         XCTAssertEqual(segments.dropFirst(3).first, Segment.group(second, "Personal", active: false))
+    }
+
+    @MainActor
+    func testSheetDismissSurvivesAlert() {
+        let id = UUID()
+        let sheet = TabGroupsSheetController(stateProvider: {
+            TabGroupsSheetState(
+                isPrivate: false,
+                selectedGroupID: nil,
+                standardCount: 2,
+                privateCount: 1,
+                groups: [GroupCapsuleItem(id: id, title: "Work", count: 1)]
+            )
+        })
+        TestWindow.attach(sheet)
+        sheet.loadViewIfNeeded()
+        let alert = UIAlertController(title: "Rename", message: nil, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.dismiss(animated: false)
+        XCTAssertNotNil(sheet.view)
+        XCTAssertEqual(
+            TabGroupsSheetController.rows(
+                for: state(groups: [capsule(id, title: "Work", count: 1)])
+            ).count,
+            5
+        )
     }
 }

@@ -374,5 +374,15 @@
                 ($0.title?.hasPrefix(prefix) ?? false) || $0.url?.host == host
             }.isEmpty)
         }
+
+        func testSeederCoversGroupFields() throws {
+            let database = try makeDatabase()
+            let defaults = try makeDefaults()
+            let kvs = SeederMockKeyValueStore()
+            _ = try CloudKitSchemaSeeder.seed(database: database, defaults: defaults, keyValueStore: kvs)
+            let group = try XCTUnwrap(TabStore(database: database).fetchGroups().first)
+            XCTAssertGreaterThanOrEqual(group.sortOrder, 0)
+            XCTAssertNotNil(group.selectedTabId)
+        }
     }
 #endif

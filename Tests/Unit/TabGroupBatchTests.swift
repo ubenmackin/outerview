@@ -101,4 +101,24 @@ final class TabGroupBatchTests: XCTestCase {
         XCTAssertEqual(persisted.map(\.groupId), [group.id])
         XCTAssertEqual(store.fetchGroups().map(\.id), [group.id])
     }
+
+    func testCloseAllScoped() throws {
+        let database = try makeDatabase()
+        let store = TabStore(database: database)
+        let target = try store.createGroup(name: "Target")
+        let other = try store.createGroup(name: "Other")
+        let targetA = TabRecord(url: url("target-a"), title: "Target A", isPrivate: false, groupId: target.id)
+        let targetB = TabRecord(url: url("target-b"), title: "Target B", isPrivate: false, groupId: target.id)
+        let otherTab = TabRecord(url: url("other"), title: "Other", isPrivate: false, groupId: other.id)
+        let plain = tab("Plain")
+        let strip = [targetA, targetB, otherTab, plain]
+        try store.saveSession(tabs: strip, selected: targetA.id)
+        let scope = TabScope.group(target.id)
+        let ids = Set(strip.filter { TabScope(isPrivate: $0.isPrivate, groupID: $0.groupId) == scope }.map(\.id))
+        XCTAssertEqual(ids, [targetA.id, targetB.id])
+        let remaining = strip.filter { !ids.contains($0.id) }
+        XCTAssertEqual(Set(remaining.map(\.id)), [otherTab.id, plain.id])
+        XCTAssertTrue(remaining.contains(where: { $0.groupId == other.id }))
+        XCTAssertTrue(remaining.contains(where: { $0.groupId == nil }))
+    }
 }

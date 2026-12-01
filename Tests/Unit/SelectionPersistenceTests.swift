@@ -161,4 +161,20 @@ final class SelectionPersistenceTests: XCTestCase {
         XCTAssertEqual(root.bookmarksLibraryView.currentTab, .startPage)
         XCTAssertEqual(LibraryTabBar.storedTab(defaults: defaults), .startPage)
     }
+
+    func testRememberedSelectionRoundTrip() throws {
+        let defaults = try makeDefaults()
+        let root = try makeRoot(defaults: defaults)
+        root.createNewTabInCurrentScope()
+        let ungroupedSecond = try XCTUnwrap(root.selectedTabID)
+        let work = try XCTUnwrap(root.tabStore?.createGroup(name: "Work"))
+        root.switchToGroup(work.id)
+        let workFirst = try XCTUnwrap(root.selectedTabID)
+        root.createNewTabInCurrentScope()
+        root.selectTab(id: workFirst)
+        root.switchToStandardMode()
+        XCTAssertEqual(root.selectedTabID, ungroupedSecond)
+        root.switchToGroup(work.id)
+        XCTAssertEqual(root.selectedTabID, workFirst)
+    }
 }

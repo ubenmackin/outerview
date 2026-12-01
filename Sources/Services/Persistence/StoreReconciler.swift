@@ -81,7 +81,13 @@ extension TabRecord: StoreReconcileCopyable {
 
 extension TabGroup: StoreReconcileCopyable {
     func reconcileCopy() -> TabGroup {
-        TabGroup(id: id, name: name, createdAt: createdAt)
+        TabGroup(
+            id: id,
+            name: name,
+            createdAt: createdAt,
+            sortOrder: sortOrder,
+            selectedTabId: selectedTabId
+        )
     }
 }
 
@@ -91,6 +97,7 @@ extension TabSession: StoreReconcileCopyable {
             id: id,
             tabIds: tabIds,
             selectedTabId: selectedTabId,
+            selectedUngroupedTabId: selectedUngroupedTabId,
             tabIdsEncoded: tabIdsEncoded
         )
     }

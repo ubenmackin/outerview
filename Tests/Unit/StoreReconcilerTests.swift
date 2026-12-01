@@ -146,11 +146,18 @@ final class StoreReconcilerTests: XCTestCase {
             groupId: ids.tabGroup,
             parentTabID: ids.tabA
         )
-        let tabGroup = TabGroup(id: ids.tabGroup, name: "Roster Group", createdAt: Date(timeIntervalSince1970: 7_000_000))
+        let tabGroup = TabGroup(
+            id: ids.tabGroup,
+            name: "Roster Group",
+            createdAt: Date(timeIntervalSince1970: 7_000_000),
+            sortOrder: 3,
+            selectedTabId: ids.tabRecord
+        )
         let tabSession = TabSession(
             id: ids.tabSession,
             tabIds: [ids.tabA, ids.tabB],
             selectedTabId: ids.tabB,
+            selectedUngroupedTabId: ids.tabA,
             tabIdsEncoded: "\(ids.tabA.uuidString),\(ids.tabB.uuidString)"
         )
 
@@ -238,12 +245,15 @@ final class StoreReconcilerTests: XCTestCase {
         XCTAssertEqual(actual.id, expected.id, "TabGroup.id", file: file, line: line)
         XCTAssertEqual(actual.name, expected.name, "TabGroup.name", file: file, line: line)
         XCTAssertEqual(actual.createdAt, expected.createdAt, "TabGroup.createdAt", file: file, line: line)
+        XCTAssertEqual(actual.sortOrder, expected.sortOrder, "TabGroup.sortOrder", file: file, line: line)
+        XCTAssertEqual(actual.selectedTabId, expected.selectedTabId, "TabGroup.selectedTabId", file: file, line: line)
     }
 
     private func assertTabSession(_ expected: TabSession, equals actual: TabSession, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertEqual(actual.id, expected.id, "TabSession.id", file: file, line: line)
         XCTAssertEqual(actual.tabIds, expected.tabIds, "TabSession.tabIds", file: file, line: line)
         XCTAssertEqual(actual.selectedTabId, expected.selectedTabId, "TabSession.selectedTabId", file: file, line: line)
+        XCTAssertEqual(actual.selectedUngroupedTabId, expected.selectedUngroupedTabId, "TabSession.selectedUngroupedTabId", file: file, line: line)
         XCTAssertEqual(actual.tabIdsEncoded, expected.tabIdsEncoded, "TabSession.tabIdsEncoded", file: file, line: line)
     }
 
@@ -704,6 +714,60 @@ final class StoreReconcilerTests: XCTestCase {
         let rows = try makeContext(for: fixture.destination).fetch(FetchDescriptor<Bookmark>())
         XCTAssertEqual(rows.count, 1)
         try assertBookmark(preexisting, equals: XCTUnwrap(rows.first))
+        XCTAssertTrue(fixture.defaults.bool(forKey: StoreReconciler.cloudToLocalMarkerKey))
+    }
+
+    func testReconcilerSkipsExisting() throws {
+        let fixture = try makeFixture()
+        let destinationContext = makeContext(for: fixture.destination)
+        let keptID = UUID()
+        let kept = try Bookmark(
+            id: keptID,
+            title: "Kept Title",
+            url: XCTUnwrap(URL(string: "https://example.com/kept")),
+            addedAt: Date(timeIntervalSince1970: 111),
+            isFavorite: true,
+            folderId: UUID(),
+            sortOrder: 5
+        )
+        destinationContext.insert(kept)
+        try destinationContext.save()
+
+        try StoreFixtures.quiesced {
+            let source = try makeSourceContainer(configuration: fixture.sourceConfiguration)
+            let sourceContext = makeContext(for: source)
+            try sourceContext.insert(Bookmark(
+                id: keptID,
+                title: "Source Changed",
+                url: XCTUnwrap(URL(string: "https://example.com/changed")),
+                addedAt: Date(timeIntervalSince1970: 222),
+                isFavorite: false,
+                folderId: UUID(),
+                sortOrder: 1
+            ))
+            try sourceContext.insert(Bookmark(
+                id: UUID(),
+                title: "Fresh",
+                url: XCTUnwrap(URL(string: "https://example.com/fresh")),
+                addedAt: Date(timeIntervalSince1970: 333)
+            ))
+            try sourceContext.save()
+        }
+
+        try StoreFixtures.quiesced {
+            try StoreReconciler.reconcile(
+                direction: .cloudToLocal,
+                models: OuterViewDatabase.syncedModelTypes,
+                destination: fixture.destination,
+                sourceConfiguration: fixture.sourceConfiguration,
+                defaults: fixture.defaults
+            )
+        }
+
+        let reconciled = try makeContext(for: fixture.destination).fetch(FetchDescriptor<Bookmark>())
+        XCTAssertEqual(reconciled.count, 2)
+        let unchanged = try XCTUnwrap(reconciled.first { $0.id == keptID })
+        assertBookmark(kept, equals: unchanged)
         XCTAssertTrue(fixture.defaults.bool(forKey: StoreReconciler.cloudToLocalMarkerKey))
     }
 }

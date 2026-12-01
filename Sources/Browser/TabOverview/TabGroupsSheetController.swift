@@ -1,13 +1,8 @@
-//
-//  TabGroupsSheetController.swift
-//  OuterView
-//
+// TabOverview — Modal sheet for switching, creating, renaming, reordering, and deleting Tab Groups.
 
 import UIKit
 
-/// Snapshot of the tab-group state the sheet renders. The owner rebuilds it
-/// on demand (`stateProvider`); the sheet never reaches into the overview's
-/// internals, it only emits `TabGroupsSheetController.Action` values.
+/// Snapshot of the tab-group state rendered by the management sheet and bottom picker.
 struct TabGroupsSheetState: Equatable, Sendable {
     let isPrivate: Bool
     let selectedGroupID: UUID?
@@ -16,15 +11,12 @@ struct TabGroupsSheetState: Equatable, Sendable {
     let groups: [GroupCapsuleItem]
 }
 
-/// Value-type cell descriptor driving both the sheet's table and the unit
-/// tests, so row derivation stays testable without a runtime.
+/// Value-1 cell rendering title plus right-aligned tab count.
 @MainActor
 final class TabGroupsSheetRowCell: UITableViewCell {
     static let reuseIdentifier = "TabGroupsSheetRowCell"
 
     override init(style _: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        // Every row renders title + optional right-aligned count, so the
-        // class fixes the style in one place regardless of registration.
         super.init(style: .value1, reuseIdentifier: reuseIdentifier)
     }
 
@@ -34,15 +26,10 @@ final class TabGroupsSheetRowCell: UITableViewCell {
     }
 }
 
-/// Standalone sheet listing All (Standard), Private, existing groups with
-/// counts and active checkmarks, and both create rows. Selecting a mode or
-/// group dismisses the sheet; rename/delete stay open and re-render from the
-/// latest `stateProvider` snapshot.
+/// Safari-style sheet listing Standard tabs, Private, named Tab Groups, and group creation actions.
+/// Selection and creation dismiss the entire sheet stack; rename, reorder, and delete stay open and reload.
 @MainActor
 final class TabGroupsSheetController: UIViewController {
-    /// Selections and mutations the owner must apply. The owner resolves the
-    /// member list: `withAllStandardTabs: false` creates an empty group,
-    /// `true` assigns the current standard tabs after creation.
     enum Action {
         case selectStandardAll
         case selectPrivate
@@ -50,10 +37,11 @@ final class TabGroupsSheetController: UIViewController {
         case createGroup(name: String, withAllStandardTabs: Bool)
         case renameGroup(UUID, name: String)
         case deleteGroup(UUID)
+        case reorderGroups([UUID])
+        case copyGroupLinks(UUID)
+        case bookmarkGroup(UUID)
     }
 
-    /// One table row: All / Private on top, existing groups in the middle,
-    /// both create rows at the bottom.
     enum Row: Equatable {
         case allSelected(active: Bool)
         case privateRow(active: Bool)
@@ -62,15 +50,11 @@ final class TabGroupsSheetController: UIViewController {
         case createWithTabs(count: Int)
     }
 
-    /// Pill segments mirroring the table's mode/group rows, pinned under the
-    /// header for one-tap switching. Derived from `Row` so the All/Private/
-    /// group mapping lives in exactly one place.
     enum Segment: Equatable {
         case all(active: Bool)
         case `private`(active: Bool)
         case group(UUID, String, active: Bool)
 
-        /// Create rows have no pill equivalent, so they map to `nil`.
         nonisolated init?(row: Row) {
             switch row {
             case let .allSelected(active):
@@ -103,9 +87,12 @@ final class TabGroupsSheetController: UIViewController {
     private var currentSegments: [Segment] = []
 
     private let headerBar = UIView()
+    private let editButton = UIButton(type: .system)
     private let headerTitleLabel = UILabel()
     private let closeButton = UIButton(type: .system)
     private let pillControl = UISegmentedControl()
+    private var pillHeightConstraint: NSLayoutConstraint?
+    private var pillTopConstraint: NSLayoutConstraint?
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
 
     init(stateProvider: @MainActor @escaping () -> TabGroupsSheetState) {
@@ -131,24 +118,17 @@ final class TabGroupsSheetController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        // Segment subviews only exist after layout, so refresh VoiceOver
-        // labels here just like `LibraryTabBar.layoutSubviews` does.
         updatePillAccessibility()
     }
 
     // MARK: - Row derivation
 
-    /// Pure mapping from state to rows. All/Private always lead; groups
-    /// follow in the order the owner supplied; `createWithTabs` is hidden
-    /// when there are no standard tabs to bulk-group.
     nonisolated static func rows(for state: TabGroupsSheetState) -> [Row] {
         var rows: [Row] = [
             .allSelected(active: !state.isPrivate && state.selectedGroupID == nil),
             .privateRow(active: state.isPrivate)
         ]
         for item in state.groups {
-            // Nil ids project the synthetic All capsule, which the sheet
-            // already renders natively as `allSelected`.
             guard let id = item.id else { continue }
             rows.append(.group(id, item.title, item.count, active: id == state.selectedGroupID))
         }
@@ -159,13 +139,11 @@ final class TabGroupsSheetController: UIViewController {
         return rows
     }
 
-    /// Derived from `rows(for:)` via `Segment(row:)`; create rows map to
-    /// `nil` and are dropped, so the nil-id filtering lives only in `rows`.
     nonisolated static func segments(for state: TabGroupsSheetState) -> [Segment] {
         rows(for: state).compactMap { Segment(row: $0) }
     }
 
-    private func reload() {
+    func reload() {
         currentState = stateProvider()
         currentRows = Self.rows(for: currentState)
         currentSegments = Self.segments(for: currentState)
@@ -189,12 +167,29 @@ final class TabGroupsSheetController: UIViewController {
             }
         }
         pillControl.selectedSegmentIndex = activeIndex ?? UISegmentedControl.noSegment
+
+        // Hide the fixed segmented control once many groups exist so labels never crush.
+        let showCompactPill = currentSegments.count <= 4
+        pillControl.isHidden = !showCompactPill
+        pillHeightConstraint?.constant = showCompactPill ? 32 : 0
+        pillTopConstraint?.constant = showCompactPill ? 8 : 0
+
+        let groupRowCount = currentRows.reduce(0) { partial, row in
+            if case .group = row {
+                return partial + 1
+            }
+            return partial
+        }
+        if groupRowCount < 2, tableView.isEditing {
+            tableView.setEditing(false, animated: false)
+        }
+        editButton.isHidden = groupRowCount < 2
+        updateEditButtonTitle()
+
         updatePillAccessibility()
         tableView.reloadData()
     }
 
-    /// Mirrors `LibraryTabBar.segmentAccessibilityLabel(at:)`: the pill's
-    /// VoiceOver label is the segment's display title.
     func segmentAccessibilityLabel(at index: Int) -> String? {
         guard index >= 0, index < currentSegments.count else { return nil }
         switch currentSegments[index] {
@@ -207,11 +202,7 @@ final class TabGroupsSheetController: UIViewController {
         }
     }
 
-    /// Each pill segment view exposes its title plus a stable identifier for
-    /// UI tests, via the shared `SegmentedAccessibility` helper.
     private func updatePillAccessibility() {
-        // `segmentAccessibilityLabel(at:)` is non-nil for every valid index;
-        // the `?? ""` fallback only keeps indices aligned if that ever changes.
         let labels = currentSegments.indices.map { segmentAccessibilityLabel(at: $0) ?? "" }
         let identifiers = labels.map { "TabGroupsSheet.Pill.\($0)" }
         SegmentedAccessibility.update(pillControl, labels: labels, identifiers: identifiers)
@@ -231,20 +222,31 @@ final class TabGroupsSheetController: UIViewController {
         }
     }
 
+    private func handleEditTapped() {
+        tableView.setEditing(!tableView.isEditing, animated: true)
+        updateEditButtonTitle()
+    }
+
+    private func updateEditButtonTitle() {
+        let title = tableView.isEditing ? "Done" : "Edit"
+        editButton.setTitle(title, for: .normal)
+        editButton.titleLabel?.font = .systemFont(ofSize: 16, weight: tableView.isEditing ? .semibold : .regular)
+    }
+
     // MARK: - Row presentation
 
     private func title(for row: Row) -> String {
         switch row {
         case .allSelected:
-            return "All (Standard)"
+            return TabOverviewViewController.tabsCapsuleCountTitle(count: currentState.standardCount)
         case .privateRow:
             return "Private"
         case let .group(_, name, _, _):
             return name
         case .createEmpty:
             return "New Empty Tab Group"
-        case .createWithTabs:
-            let ending = TabOverviewViewController.tabsCapsuleCountTitle(count: currentState.standardCount)
+        case let .createWithTabs(count):
+            let ending = TabOverviewViewController.tabsCapsuleCountTitle(count: count)
             return "New Tab Group with \(ending)"
         }
     }
@@ -252,20 +254,24 @@ final class TabGroupsSheetController: UIViewController {
     private func detail(for row: Row) -> String? {
         switch row {
         case .allSelected:
-            TabOverviewViewController.tabsCapsuleCountTitle(count: currentState.standardCount)
+            "Start Page"
+        case .privateRow:
+            currentState.privateCount > 0
+                ? TabOverviewViewController.tabsCapsuleCountTitle(count: currentState.privateCount)
+                : nil
         case let .group(_, _, count, _):
             TabOverviewViewController.tabsCapsuleCountTitle(count: count)
-        case .privateRow, .createEmpty, .createWithTabs:
+        case .createEmpty, .createWithTabs:
             nil
         }
     }
 
     private nonisolated static func systemImageName(for row: Row) -> String {
         switch row {
-        case .allSelected: "iphone"
+        case .allSelected: "square.on.square"
         case .privateRow: "hand.raised"
         case .group: "folder"
-        case .createEmpty, .createWithTabs: "folder.badge.plus"
+        case .createEmpty, .createWithTabs: "plus.square.on.square"
         }
     }
 
@@ -282,23 +288,25 @@ final class TabGroupsSheetController: UIViewController {
 
     // MARK: - Forwarding
 
-    /// Select-style actions change the visible tab set, so the sheet closes
-    /// after the owner applies them.
     private func forwardAndDismiss(_ action: Action) {
         onAction?(action)
         reload()
         dismissSheet()
     }
 
-    /// Rename/delete keep the sheet open; re-reading the provider is what
-    /// re-renders the touched row.
     private func forwardKeepingSheetOpen(_ action: Action) {
         onAction?(action)
         reload()
     }
 
+    /// Dismisses via `presentingViewController` so calling from a `UIAlertAction`
+    /// tears down the sheet itself rather than targeting the dismissing alert child.
     private func dismissSheet() {
-        dismiss(animated: true)
+        if let presenter = presentingViewController {
+            presenter.dismiss(animated: true)
+        } else {
+            dismiss(animated: true)
+        }
     }
 
     private func handleCloseTapped() {
@@ -308,9 +316,13 @@ final class TabGroupsSheetController: UIViewController {
     // MARK: - Prompts
 
     private func promptCreateGroup(withAllStandardTabs: Bool) {
-        let alert = UIAlertController(title: "New Group", message: "Enter a name for this group.", preferredStyle: .alert)
+        let alert = UIAlertController(
+            title: "New Tab Group",
+            message: "Enter a name for this tab group.",
+            preferredStyle: .alert
+        )
         alert.addTextField { field in
-            field.placeholder = "Group Name"
+            field.placeholder = "Tab Group Name"
             field.autocapitalizationType = .words
         }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
@@ -326,7 +338,7 @@ final class TabGroupsSheetController: UIViewController {
     }
 
     private func promptRenameGroup(id: UUID, name: String) {
-        let alert = UIAlertController(title: "Rename Group", message: nil, preferredStyle: .alert)
+        let alert = UIAlertController(title: "Rename Tab Group", message: nil, preferredStyle: .alert)
         alert.addTextField { field in
             field.text = name
             field.autocapitalizationType = .words
@@ -337,16 +349,20 @@ final class TabGroupsSheetController: UIViewController {
                   let raw = alert?.textFields?.first?.text,
                   !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { return }
-            let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            self.forwardKeepingSheetOpen(.renameGroup(id, name: name))
+            let updated = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.forwardKeepingSheetOpen(.renameGroup(id, name: updated))
         })
         present(alert, animated: true)
     }
 
-    private func confirmDeleteGroup(id: UUID, name: String) {
+    private func confirmDeleteGroup(id: UUID, name: String, count: Int) {
+        let countLabel = TabOverviewViewController.tabsCapsuleCountTitle(count: count).lowercased()
+        let message = count > 0
+            ? "Deleting “\(name)” will also close its \(countLabel)."
+            : "Are you sure you want to delete “\(name)”?"
         let alert = UIAlertController(
-            title: "Delete Group?",
-            message: "Tabs in “\(name)” stay open and move to All.",
+            title: "Delete “\(name)”?",
+            message: message,
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
@@ -360,10 +376,20 @@ final class TabGroupsSheetController: UIViewController {
     // MARK: - Layout
 
     private func setupHierarchy() {
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = .systemGroupedBackground
 
         headerBar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(headerBar)
+
+        editButton.accessibilityIdentifier = "TabGroupsSheet.EditButton"
+        editButton.setTitle("Edit", for: .normal)
+        editButton.isHidden = true
+        editButton.translatesAutoresizingMaskIntoConstraints = false
+        editButton.addAction(
+            UIAction { [weak self] _ in self?.handleEditTapped() },
+            for: .touchUpInside
+        )
+        headerBar.addSubview(editButton)
 
         headerTitleLabel.text = Self.headerTitle
         headerTitleLabel.font = .preferredFont(forTextStyle: .headline)
@@ -373,7 +399,6 @@ final class TabGroupsSheetController: UIViewController {
         headerTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         headerBar.addSubview(headerTitleLabel)
 
-        // Mirrors the prominent rail check: solid blue circle, white glyph.
         closeButton.accessibilityIdentifier = "TabGroupsSheet.CloseButton"
         closeButton.accessibilityLabel = "Done"
         let checkGlyph = UIImage(
@@ -394,6 +419,7 @@ final class TabGroupsSheetController: UIViewController {
 
         pillControl.translatesAutoresizingMaskIntoConstraints = false
         pillControl.accessibilityIdentifier = "TabGroupsSheet.Pill"
+        pillControl.apportionsSegmentWidthsByContent = true
         pillControl.setTitleTextAttributes([.foregroundColor: UIColor.label], for: .selected)
         pillControl.setTitleTextAttributes([.foregroundColor: UIColor.secondaryLabel], for: .normal)
         pillControl.addAction(
@@ -406,6 +432,7 @@ final class TabGroupsSheetController: UIViewController {
         tableView.backgroundColor = .clear
         tableView.dataSource = self
         tableView.delegate = self
+        tableView.allowsSelectionDuringEditing = false
         tableView.register(
             TabGroupsSheetRowCell.self,
             forCellReuseIdentifier: TabGroupsSheetRowCell.reuseIdentifier
@@ -413,17 +440,29 @@ final class TabGroupsSheetController: UIViewController {
         tableView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(tableView)
 
+        let pillTop = pillControl.topAnchor.constraint(equalTo: headerBar.bottomAnchor, constant: 8)
+        let pillHeight = pillControl.heightAnchor.constraint(equalToConstant: 32)
+        pillTopConstraint = pillTop
+        pillHeightConstraint = pillHeight
+
         NSLayoutConstraint.activate([
             headerBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             headerBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             headerBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             headerBar.heightAnchor.constraint(equalToConstant: Self.headerHeight),
 
+            editButton.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 16),
+            editButton.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+
             headerTitleLabel.centerXAnchor.constraint(equalTo: headerBar.centerXAnchor),
             headerTitleLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             headerTitleLabel.leadingAnchor.constraint(
-                greaterThanOrEqualTo: headerBar.leadingAnchor,
-                constant: Self.closeButtonDiameter + 20
+                greaterThanOrEqualTo: editButton.trailingAnchor,
+                constant: 12
+            ),
+            headerTitleLabel.trailingAnchor.constraint(
+                lessThanOrEqualTo: closeButton.leadingAnchor,
+                constant: -12
             ),
 
             closeButton.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -12),
@@ -433,8 +472,8 @@ final class TabGroupsSheetController: UIViewController {
 
             pillControl.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             pillControl.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            pillControl.topAnchor.constraint(equalTo: headerBar.bottomAnchor, constant: 8),
-            pillControl.heightAnchor.constraint(equalToConstant: 32),
+            pillTop,
+            pillHeight,
 
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -464,12 +503,18 @@ extension TabGroupsSheetController: UITableViewDataSource, UITableViewDelegate {
             return UITableViewCell()
         }
         let row = currentRows[indexPath.row]
+        let isCreateRow = switch row {
+        case .createEmpty, .createWithTabs: true
+        default: false
+        }
         cell.imageView?.image = UIImage(systemName: Self.systemImageName(for: row))
+        cell.imageView?.tintColor = isCreateRow ? .systemBlue : .label
         cell.textLabel?.text = title(for: row)
-        cell.textLabel?.textColor = .label
+        cell.textLabel?.textColor = isCreateRow ? .systemBlue : .label
         cell.detailTextLabel?.text = detail(for: row)
         cell.detailTextLabel?.textColor = .secondaryLabel
         cell.accessoryType = Self.isActive(row) ? .checkmark : .none
+        cell.showsReorderControl = true
         return cell
     }
 
@@ -489,20 +534,135 @@ extension TabGroupsSheetController: UITableViewDataSource, UITableViewDelegate {
         }
     }
 
+    func tableView(_: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
+        if case .group = currentRows[indexPath.row] {
+            return true
+        }
+        return false
+    }
+
+    func tableView(
+        _: UITableView,
+        editingStyleForRowAt indexPath: IndexPath
+    ) -> UITableViewCell.EditingStyle {
+        if case .group = currentRows[indexPath.row] {
+            return .delete
+        }
+        return .none
+    }
+
+    func tableView(
+        _: UITableView,
+        commit editingStyle: UITableViewCell.EditingStyle,
+        forRowAt indexPath: IndexPath
+    ) {
+        guard editingStyle == .delete,
+              case let .group(id, name, count, _) = currentRows[indexPath.row]
+        else { return }
+        confirmDeleteGroup(id: id, name: name, count: count)
+    }
+
+    func tableView(_: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
+        if case .group = currentRows[indexPath.row] {
+            return true
+        }
+        return false
+    }
+
+    func tableView(
+        _: UITableView,
+        targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath,
+        toProposedIndexPath proposedDestinationIndexPath: IndexPath
+    ) -> IndexPath {
+        let groupIndices = currentRows.indices.filter {
+            if case .group = currentRows[$0] {
+                return true
+            }
+            return false
+        }
+        guard let firstGroup = groupIndices.first, let lastGroup = groupIndices.last else {
+            return sourceIndexPath
+        }
+        let clamped = min(max(proposedDestinationIndexPath.row, firstGroup), lastGroup)
+        return IndexPath(row: clamped, section: 0)
+    }
+
+    func tableView(
+        _: UITableView,
+        moveRowAt sourceIndexPath: IndexPath,
+        to destinationIndexPath: IndexPath
+    ) {
+        guard sourceIndexPath.row != destinationIndexPath.row,
+              currentRows.indices.contains(sourceIndexPath.row),
+              currentRows.indices.contains(destinationIndexPath.row)
+        else { return }
+        let moved = currentRows.remove(at: sourceIndexPath.row)
+        currentRows.insert(moved, at: destinationIndexPath.row)
+        let orderedIDs: [UUID] = currentRows.compactMap { row in
+            if case let .group(id, _, _, _) = row {
+                return id
+            }
+            return nil
+        }
+        forwardKeepingSheetOpen(.reorderGroups(orderedIDs))
+    }
+
+    func tableView(
+        _: UITableView,
+        trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
+    ) -> UISwipeActionsConfiguration? {
+        guard case let .group(id, name, count, _) = currentRows[indexPath.row] else {
+            return nil
+        }
+        let deleteAction = UIContextualAction(style: .destructive, title: "Delete") { [weak self] _, _, completion in
+            self?.confirmDeleteGroup(id: id, name: name, count: count)
+            completion(true)
+        }
+        deleteAction.image = UIImage(systemName: "trash")
+
+        let renameAction = UIContextualAction(style: .normal, title: "Rename") { [weak self] _, _, completion in
+            self?.promptRenameGroup(id: id, name: name)
+            completion(true)
+        }
+        renameAction.backgroundColor = .systemBlue
+        renameAction.image = UIImage(systemName: "pencil")
+
+        let config = UISwipeActionsConfiguration(actions: [deleteAction, renameAction])
+        config.performsFirstActionWithFullSwipe = false
+        return config
+    }
+
     func tableView(
         _: UITableView,
         contextMenuConfigurationForRowAt indexPath: IndexPath,
         point _: CGPoint
     ) -> UIContextMenuConfiguration? {
-        // Group rows only: Rename/Delete mutate a persisted group, so they
-        // never surface on the mode or create rows.
-        guard case let .group(id, name, _, _) = currentRows[indexPath.row] else { return nil }
+        guard case let .group(id, name, count, _) = currentRows[indexPath.row] else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             guard let self else { return UIMenu() }
-            return UIMenu(children: [
-                UIAction(title: "Rename…") { _ in self.promptRenameGroup(id: id, name: name) },
-                UIAction(title: "Delete", attributes: .destructive) { _ in self.confirmDeleteGroup(id: id, name: name) }
-            ])
+            var items: [UIMenuElement] = [
+                UIAction(title: "Rename…", image: UIImage(systemName: "pencil")) { _ in
+                    self.promptRenameGroup(id: id, name: name)
+                }
+            ]
+            if count > 0 {
+                items.append(
+                    UIAction(title: "Copy Links", image: UIImage(systemName: "doc.on.doc")) { _ in
+                        self.forwardAndDismiss(.copyGroupLinks(id))
+                    }
+                )
+                items.append(
+                    UIAction(title: "Bookmark Tab Group…", image: UIImage(systemName: "book")) { _ in
+                        self.forwardAndDismiss(.bookmarkGroup(id))
+                    }
+                )
+            }
+            items.append(
+                UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+                    self.confirmDeleteGroup(id: id, name: name, count: count)
+                }
+            )
+            return UIMenu(children: items)
         }
     }
 }

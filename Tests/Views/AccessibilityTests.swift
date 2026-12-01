@@ -141,4 +141,24 @@ final class AccessibilityTests: XCTestCase {
         editor.configure(text: "apple.com", suggestions: [], engine: .google)
         XCTAssertEqual(editor.fieldText, "apple.com")
     }
+
+    func testVerticalBarMoveMenu() {
+        let bar = VerticalTabBarView()
+        TestWindow.attach(bar)
+        let tab = TabOverviewItem(
+            title: "Docs",
+            host: "example.com",
+            url: URL(string: "https://example.com/docs"),
+            isPrivate: false
+        )
+        bar.moveToGroupMenuProvider = { _ in
+            UIMenu(title: "Move to Tab Group", children: [UIAction(title: "Work") { _ in }])
+        }
+        bar.render(tabs: [tab], selectedID: tab.id)
+        let itemView = bar.itemViews[tab.id]
+        XCTAssertNotNil(itemView)
+        let menu = itemView?.moveMenuProvider?()
+        XCTAssertEqual(menu?.title, "Move to Tab Group")
+        XCTAssertFalse(menu?.children.isEmpty ?? true)
+    }
 }

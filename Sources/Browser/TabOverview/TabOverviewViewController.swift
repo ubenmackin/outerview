@@ -59,13 +59,18 @@ protocol TabOverviewViewControllerDelegate: AnyObject {
     func tabOverview(_ overview: TabOverviewViewController, didSelectTab id: UUID)
     func tabOverview(_ overview: TabOverviewViewController, didCloseTab id: UUID, replacementIfEmpty replacement: TabOverviewItem?)
     func tabOverviewDidRequestNewTab(_ overview: TabOverviewViewController, in mode: TabOverviewMode)
+    func tabOverviewDidRequestNewTab(_ overview: TabOverviewViewController, inScope scope: TabScope)
     func tabOverview(_ overview: TabOverviewViewController, didChangeMode mode: TabOverviewMode)
+    func tabOverview(_ overview: TabOverviewViewController, didChangeScope scope: TabScope)
     func tabOverviewDidRequestCloseAll(_ overview: TabOverviewViewController, in mode: TabOverviewMode)
+    func tabOverviewDidRequestCloseAll(_ overview: TabOverviewViewController, inScope scope: TabScope)
     func tabOverviewDidFinish(_ overview: TabOverviewViewController)
     func tabOverview(_ overview: TabOverviewViewController, didCreateGroup name: String, withTabIDs: [UUID])
     func tabOverview(_ overview: TabOverviewViewController, didAssignTab id: UUID, toGroup groupId: UUID?)
     func tabOverview(_ overview: TabOverviewViewController, didRenameGroup id: UUID, toName name: String)
     func tabOverview(_ overview: TabOverviewViewController, didDeleteGroup id: UUID)
+    func tabOverview(_ overview: TabOverviewViewController, didReorderGroups orderedIDs: [UUID])
+    func tabOverview(_ overview: TabOverviewViewController, didBookmarkGroup id: UUID)
     func tabOverview(_ overview: TabOverviewViewController, didReorderTabs orderedIDs: [UUID])
 }
 
@@ -73,13 +78,27 @@ extension TabOverviewViewControllerDelegate {
     func tabOverview(_: TabOverviewViewController, didSelectTab _: UUID) {}
     func tabOverview(_: TabOverviewViewController, didCloseTab _: UUID, replacementIfEmpty _: TabOverviewItem?) {}
     func tabOverviewDidRequestNewTab(_: TabOverviewViewController, in _: TabOverviewMode) {}
+    func tabOverviewDidRequestNewTab(_ overview: TabOverviewViewController, inScope scope: TabScope) {
+        tabOverviewDidRequestNewTab(overview, in: scope.isPrivate ? .privateMode : .standard)
+    }
+
     func tabOverview(_: TabOverviewViewController, didChangeMode _: TabOverviewMode) {}
+    func tabOverview(_ overview: TabOverviewViewController, didChangeScope scope: TabScope) {
+        tabOverview(overview, didChangeMode: scope.isPrivate ? .privateMode : .standard)
+    }
+
     func tabOverviewDidRequestCloseAll(_: TabOverviewViewController, in _: TabOverviewMode) {}
+    func tabOverviewDidRequestCloseAll(_ overview: TabOverviewViewController, inScope scope: TabScope) {
+        tabOverviewDidRequestCloseAll(overview, in: scope.isPrivate ? .privateMode : .standard)
+    }
+
     func tabOverviewDidFinish(_: TabOverviewViewController) {}
     func tabOverview(_: TabOverviewViewController, didCreateGroup _: String, withTabIDs _: [UUID]) {}
     func tabOverview(_: TabOverviewViewController, didAssignTab _: UUID, toGroup _: UUID?) {}
     func tabOverview(_: TabOverviewViewController, didRenameGroup _: UUID, toName _: String) {}
     func tabOverview(_: TabOverviewViewController, didDeleteGroup _: UUID) {}
+    func tabOverview(_: TabOverviewViewController, didReorderGroups _: [UUID]) {}
+    func tabOverview(_: TabOverviewViewController, didBookmarkGroup _: UUID) {}
     func tabOverview(_: TabOverviewViewController, didReorderTabs _: [UUID]) {}
 }
 
@@ -88,222 +107,6 @@ extension TabOverviewViewControllerDelegate {
 /// overview removes the cover and restores browsing chrome via the owner.
 @MainActor
 final class TabOverviewViewController: UIViewController {
-    // MARK: - Pure helpers
-
-    nonisolated static let cellSpacing: CGFloat = 12
-    nonisolated static let lineSpacing: CGFloat = 16
-    nonisolated static let horizontalInset: CGFloat = 16
-    nonisolated static let stripHeight: CGFloat = 52
-
-    /// Grid density: two columns minimum, one more per 180 pt of width (260 pt on regular).
-    nonisolated static func columnCount(forWidth width: CGFloat, isRegular: Bool = false) -> Int {
-        if isRegular {
-            return max(2, Int(floor(width / 260)))
-        }
-        return max(2, Int(floor(width / 180)))
-    }
-
-    /// Live filter predicate: empty query matches everything, otherwise the
-    /// query must appear in the title or host, case-insensitively.
-    nonisolated static func matchesFilter(title: String?, host: String?, query: String) -> Bool {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return true }
-        let needle = trimmed.lowercased()
-        if let title, title.lowercased().contains(needle) {
-            return true
-        }
-        if let host, host.lowercased().contains(needle) {
-            return true
-        }
-        return false
-    }
-
-    nonisolated static func tabs(_ tabs: [TabOverviewItem], in mode: TabOverviewMode) -> [TabOverviewItem] {
-        tabs.filter { $0.isPrivate == mode.isPrivate }
-    }
-
-    nonisolated static func counts(_ tabs: [TabOverviewItem]) -> (standard: Int, privateCount: Int) {
-        var standard = 0
-        var privateCount = 0
-        for tab in tabs {
-            if tab.isPrivate {
-                privateCount += 1
-            } else {
-                standard += 1
-            }
-        }
-        return (standard, privateCount)
-    }
-
-    nonisolated static func tabsCapsuleCountTitle(count: Int) -> String {
-        count == 1 ? "1 Tab" : "\(count) Tabs"
-    }
-
-    nonisolated static func otherModeTitle(for mode: TabOverviewMode) -> String {
-        mode == .standard ? "Private" : "Standard"
-    }
-
-    nonisolated static func visibleTabs(
-        _ tabs: [TabOverviewItem],
-        mode: TabOverviewMode,
-        query: String,
-        groupId: UUID? = nil
-    ) -> [TabOverviewItem] {
-        Self.tabs(tabs, in: mode).filter {
-            (groupId == nil || $0.groupId == groupId)
-                && matchesFilter(title: $0.title, host: $0.host, query: query)
-        }
-    }
-
-    static func groupCapsuleItems(
-        groups: [TabGroup],
-        tabs: [TabOverviewItem]
-    ) -> [GroupCapsuleItem] {
-        var items: [GroupCapsuleItem] = [GroupCapsuleItem(id: nil, title: "All", count: tabs.count)]
-        var counts: [UUID: Int] = [:]
-        for tab in tabs {
-            if let groupId = tab.groupId {
-                counts[groupId, default: 0] += 1
-            }
-        }
-        for group in groups {
-            let count = counts[group.id, default: 0]
-            guard count > 0 else { continue }
-            items.append(GroupCapsuleItem(id: group.id, title: group.name, count: count))
-        }
-        return items
-    }
-
-    /// A nil group selects everything (the All capsule); otherwise only
-    /// members of that group survive.
-    nonisolated static func members(tabs: [TabOverviewItem], of groupId: UUID?) -> [TabOverviewItem] {
-        guard let groupId else { return tabs }
-        return tabs.filter { $0.groupId == groupId }
-    }
-
-    /// Selection bookkeeping after a close: a non-selected close keeps the
-    /// selection; closing the selection falls back to the newest remaining
-    /// tab, or nil when nothing remains (caller inserts a fresh empty tab).
-    nonisolated static func selectionAfterClosing(
-        closedID: UUID,
-        remainingTabs: [TabOverviewItem],
-        selectedID: UUID?
-    ) -> UUID? {
-        guard selectedID == closedID else { return selectedID }
-        return remainingTabs.last?.id
-    }
-
-    nonisolated static func fallbackTab(mode: TabOverviewMode) -> TabOverviewItem {
-        TabOverviewItem(title: nil, host: nil, url: nil, isPrivate: mode.isPrivate)
-    }
-
-    /// Reorder math for drag and drop. `to` is clamped into bounds; an
-    /// out-of-range `from` returns the input unchanged.
-    nonisolated static func moveID(_ ids: [UUID], from: Int, to: Int) -> [UUID] {
-        guard !ids.isEmpty, ids.indices.contains(from) else { return ids }
-        let clampedTo = min(max(to, 0), ids.count - 1)
-        guard from != clampedTo else { return ids }
-        var result = ids
-        let element = result.remove(at: from)
-        result.insert(element, at: clampedTo)
-        return result
-    }
-
-    /// Multi-item drop math in pre-drop coordinates; nil means trailing edge.
-    /// Dragged IDs keep drop order as one block; unknown/duplicates ignored.
-    /// Single dragged tab reuses `moveID` to stay on production path.
-    nonisolated static func reorderedIDs(
-        currentIDs: [UUID],
-        draggedIDs: [UUID],
-        destinationIndex: Int
-    ) -> [UUID] {
-        guard !currentIDs.isEmpty, !draggedIDs.isEmpty else { return currentIDs }
-        var orderedDragged: [UUID] = []
-        orderedDragged.reserveCapacity(draggedIDs.count)
-        var seen = Set<UUID>()
-        let currentSet = Set(currentIDs)
-        for id in draggedIDs {
-            guard currentSet.contains(id), !seen.contains(id) else { continue }
-            seen.insert(id)
-            orderedDragged.append(id)
-        }
-        guard !orderedDragged.isEmpty else { return currentIDs }
-        if orderedDragged.count == 1, let only = orderedDragged.first,
-           let from = currentIDs.firstIndex(of: only)
-        {
-            let clampedDestination = min(max(destinationIndex, 0), currentIDs.count - 1)
-            return moveID(currentIDs, from: from, to: clampedDestination)
-        }
-        let clamped = min(max(destinationIndex, 0), currentIDs.count)
-        var draggedBefore = 0
-        for (index, id) in currentIDs.enumerated() {
-            if index >= clamped {
-                break
-            }
-
-            if seen.contains(id) {
-                draggedBefore += 1
-            }
-        }
-        let remaining = currentIDs.filter { !seen.contains($0) }
-        let insertion = min(max(clamped - draggedBefore, 0), remaining.count)
-        var result = remaining
-        result.insert(contentsOf: orderedDragged, at: insertion)
-        return result
-    }
-
-    /// Mode-first splice: grid-ordered mode tabs first, then untouched strip order.
-    /// Pure so mixed-mode splicing tests without persistence or pool.
-    /// Grid IDs missing from the strip are dropped.
-    nonisolated static func spliceTabOrder(
-        currentIDs: [UUID],
-        privacyByID: [UUID: Bool],
-        orderedIDs: [UUID],
-        isPrivate: Bool
-    ) -> [UUID] {
-        let currentSet = Set(currentIDs)
-        var reordered: [UUID] = []
-        reordered.reserveCapacity(orderedIDs.count)
-        var reorderedSet = Set<UUID>()
-        for id in orderedIDs {
-            guard currentSet.contains(id), privacyByID[id] == isPrivate,
-                  !reorderedSet.contains(id)
-            else { continue }
-            reorderedSet.insert(id)
-            reordered.append(id)
-        }
-        var untouched: [UUID] = []
-        untouched.reserveCapacity(currentIDs.count)
-        for id in currentIDs where !reorderedSet.contains(id) {
-            untouched.append(id)
-        }
-        return reordered + untouched
-    }
-
-    /// Item-level mode-first splice sharing `spliceTabOrder` so the grid
-    /// model and the persisted strip resolve to the same order.
-    nonisolated static func spliceTabItems(
-        current: [TabOverviewItem],
-        orderedIDs: [UUID],
-        isPrivate: Bool
-    ) -> [TabOverviewItem] {
-        var privacyByID: [UUID: Bool] = [:]
-        privacyByID.reserveCapacity(current.count)
-        var byID: [UUID: TabOverviewItem] = [:]
-        byID.reserveCapacity(current.count)
-        for item in current {
-            privacyByID[item.id] = item.isPrivate
-            byID[item.id] = item
-        }
-        let splicedIDs = spliceTabOrder(
-            currentIDs: current.map(\.id),
-            privacyByID: privacyByID,
-            orderedIDs: orderedIDs,
-            isPrivate: isPrivate
-        )
-        return splicedIDs.compactMap { byID[$0] }
-    }
-
     // MARK: - State
 
     weak var delegate: TabOverviewViewControllerDelegate?
@@ -320,6 +123,11 @@ final class TabOverviewViewController: UIViewController {
     private(set) var allGroups: [TabGroup] = []
     private(set) var selectedGroupID: UUID?
     var selectedID: UUID?
+
+    var activeScope: TabScope {
+        TabScope(isPrivate: mode.isPrivate, groupID: mode.isPrivate ? nil : selectedGroupID)
+    }
+
     private let previewCache: NSCache<NSUUID, UIImage> = {
         let cache = NSCache<NSUUID, UIImage>()
         cache.totalCostLimit = 32 * 1024 * 1024
@@ -505,14 +313,14 @@ final class TabOverviewViewController: UIViewController {
         return frameInTarget
     }
 
-    func setGroups(_ groups: [TabGroup], selectedGroupID: UUID?) {
+    func setGroups(_ groups: [TabGroup], selectedGroupID: UUID?, animated: Bool = false) {
         allGroups = groups
         if let selectedGroupID, groups.contains(where: { $0.id == selectedGroupID }) {
             self.selectedGroupID = selectedGroupID
         } else {
             self.selectedGroupID = nil
         }
-        updatePickerBar()
+        updatePickerBar(animated: animated)
         collectionView.reloadData()
         updateEmptyState()
     }
@@ -522,7 +330,7 @@ final class TabOverviewViewController: UIViewController {
             return
         }
         selectedGroupID = groupId
-        updatePickerBar()
+        updatePickerBar(animated: true)
         collectionView.reloadData()
         updateEmptyState()
     }
@@ -556,7 +364,7 @@ final class TabOverviewViewController: UIViewController {
         let suffix: [RailAction] = [
             .newTab { [weak self] in
                 guard let self else { return }
-                self.delegate?.tabOverviewDidRequestNewTab(self, in: self.mode)
+                self.delegate?.tabOverviewDidRequestNewTab(self, inScope: self.activeScope)
             },
             .done { [weak self] in
                 guard let self else { return }
@@ -640,6 +448,7 @@ final class TabOverviewViewController: UIViewController {
         emptyLabel.adjustsFontForContentSizeCategory = true
         emptyLabel.textColor = .secondaryLabel
         emptyLabel.textAlignment = .center
+        emptyLabel.numberOfLines = 0
         emptyLabel.isHidden = true
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(emptyLabel)
@@ -649,6 +458,12 @@ final class TabOverviewViewController: UIViewController {
         pickerBar.onTap = { [weak self] in self?.showGroupsSheet() }
         pickerBar.onScrubSelect = { [weak self] in self?.applyPickerSelection($0) }
         pickerBar.onScrubEnd = { [weak self] in self?.applyPickerSelection($0) }
+        pickerBar.groupMenuProvider = { [weak self] groupID in
+            self?.makePickerGroupContextMenu(for: groupID)
+        }
+        pickerBar.onDropTabIDs = { [weak self] tabIDs, targetSelection in
+            self?.handleDroppedTabs(tabIDs, onto: targetSelection)
+        }
         updatePickerBar()
     }
 
@@ -735,24 +550,22 @@ final class TabOverviewViewController: UIViewController {
         updateEmptyState()
     }
 
-    /// Cross-file entry for the picker extension: the extension lives in its
-    /// own file so mode application stays internal here rather than private.
     func applyMode(_ newMode: TabOverviewMode, notify: Bool) {
         mode = newMode
+        if newMode.isPrivate {
+            selectedGroupID = nil
+        }
         updateAppearance()
-        updatePickerBar()
+        updatePickerBar(animated: notify)
         collectionView.reloadData()
         updateEmptyState()
         if notify {
-            delegate?.tabOverview(self, didChangeMode: newMode)
+            delegate?.tabOverview(self, didChangeScope: activeScope)
         }
     }
 
-    /// Single-refresh mode + filter application for scrub ticks. `applyMode`
-    /// followed by `setGroupFilter` would pay two picker rebuilds and two
-    /// grid reloads per tick; this batches them into one.
+    /// Single-refresh mode + filter application for scrub ticks.
     func applySelectionBatched(mode newMode: TabOverviewMode, groupID: UUID?, notify: Bool) {
-        // Re-applying the current mode + filter is a no-op; skip reload and delegate.
         if mode == newMode {
             if let groupID {
                 if allGroups.contains(where: { $0.id == groupID }) {
@@ -768,7 +581,9 @@ final class TabOverviewViewController: UIViewController {
         }
         let modeChanged = mode != newMode
         mode = newMode
-        if let groupID {
+        if newMode.isPrivate {
+            selectedGroupID = nil
+        } else if let groupID {
             if allGroups.contains(where: { $0.id == groupID }) {
                 selectedGroupID = groupID
             }
@@ -781,10 +596,13 @@ final class TabOverviewViewController: UIViewController {
         } else {
             collectionView.reloadData()
         }
-        updatePickerBar()
+        updatePickerBar(animated: notify)
+        if showsInlineCommands {
+            refreshOverviewToolbar()
+        }
         updateEmptyState()
         if notify {
-            delegate?.tabOverview(self, didChangeMode: newMode)
+            delegate?.tabOverview(self, didChangeScope: activeScope)
         }
     }
 
@@ -814,7 +632,26 @@ final class TabOverviewViewController: UIViewController {
     }
 
     func updateEmptyState() {
-        emptyLabel.isHidden = !visibleItems.isEmpty
+        guard visibleItems.isEmpty else {
+            emptyLabel.isHidden = true
+            return
+        }
+        let trimmedQuery = filterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedQuery.isEmpty {
+            emptyLabel.text = "No matching tabs"
+            emptyLabel.isHidden = false
+        } else if mode.isPrivate {
+            emptyLabel.text = "Private Browsing\nTap + to open a private tab"
+            emptyLabel.isHidden = false
+        } else if let gid = selectedGroupID,
+                  let group = allGroups.first(where: { $0.id == gid })
+        {
+            emptyLabel.text = "No Tabs in “\(group.name)”\nTap + to add a tab"
+            emptyLabel.isHidden = false
+        } else {
+            emptyLabel.text = "No Open Tabs"
+            emptyLabel.isHidden = false
+        }
     }
 
     @objc
@@ -822,48 +659,64 @@ final class TabOverviewViewController: UIViewController {
         clearPreviews()
     }
 
-    /// Mirrors the owner's mode-first splice so the grid model already
-    /// matches the persisted order before the drop animation completes.
+    /// Mirrors the owner's scoped splice so the grid model already matches
+    /// the persisted order before the drop animation completes.
     func applyLocalReorder(orderedIDs: [UUID]) {
-        allTabs = Self.spliceTabItems(
+        allTabs = Self.spliceScopedTabItems(
             current: allTabs,
             orderedIDs: orderedIDs,
-            isPrivate: mode.isPrivate
+            scope: activeScope
         )
         updatePickerBar()
     }
 
     func closeTab(id: UUID) {
         guard let index = allTabs.firstIndex(where: { $0.id == id }) else { return }
-        allTabs.remove(at: index)
+        let closedItem = allTabs.remove(at: index)
         removePreview(for: id)
-        if allTabs.isEmpty {
-            let replacement = Self.fallbackTab(mode: mode)
+        let closedScope = TabScope(isPrivate: closedItem.isPrivate, groupID: closedItem.groupId)
+        let remainingInScope = Self.tabsInScope(allTabs, scope: closedScope)
+        if remainingInScope.isEmpty {
+            let groupName = closedItem.groupId.flatMap { gid in
+                allGroups.first(where: { $0.id == gid })?.name
+            } ?? closedItem.groupName
+            let replacement = Self.fallbackTab(for: closedScope, groupName: groupName)
             allTabs.append(replacement)
-            selectedID = replacement.id
-            updatePickerBar()
+            if activeScope == closedScope || selectedID == id {
+                selectedID = replacement.id
+            }
+            updatePickerBar(animated: true)
             collectionView.reloadData()
             updateEmptyState()
             delegate?.tabOverview(self, didCloseTab: id, replacementIfEmpty: replacement)
             return
         }
-        selectedID = Self.selectionAfterClosing(
-            closedID: id, remainingTabs: allTabs, selectedID: selectedID
-        )
-        updatePickerBar()
+        if selectedID == id {
+            selectedID = Self.selectionAfterClosing(
+                closedID: id, remainingTabs: remainingInScope, selectedID: selectedID
+            )
+        }
+        updatePickerBar(animated: true)
         collectionView.reloadData()
         updateEmptyState()
         delegate?.tabOverview(self, didCloseTab: id, replacementIfEmpty: nil)
     }
 
-    /// Confirm sheet for closing all tabs in the current mode. Internal
-    /// because the picker extension presents it from the rail ellipsis menu.
+    /// Confirm sheet for closing all tabs in the active scope.
     func showCloseAllSheet() {
         guard presentedViewController == nil else { return }
+        let actionTitle = if let gid = selectedGroupID,
+                             !mode.isPrivate,
+                             let group = allGroups.first(where: { $0.id == gid })
+        {
+            "Close All Tabs in “\(group.name)”"
+        } else {
+            "Close All Tabs"
+        }
         let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "Close All Tabs", style: .destructive) { [weak self] _ in
+        sheet.addAction(UIAlertAction(title: actionTitle, style: .destructive) { [weak self] _ in
             guard let self else { return }
-            self.delegate?.tabOverviewDidRequestCloseAll(self, in: self.mode)
+            self.delegate?.tabOverviewDidRequestCloseAll(self, inScope: self.activeScope)
         })
         sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         if let popover = sheet.popoverPresentationController {

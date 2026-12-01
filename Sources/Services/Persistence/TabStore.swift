@@ -21,6 +21,12 @@ enum TabStoreError: Error, LocalizedError, Equatable {
     }
 }
 
+struct LoadedTabSession {
+    let tabs: [TabRecord]
+    let selected: UUID?
+    let selectedUngrouped: UUID?
+}
+
 /// Persists the tab strip for relaunch restore. Private tabs are filtered out
 /// at every write path; a low-level DEBUG assertion trips if one ever slips
 /// past the filter into the persistence write itself.
@@ -65,8 +71,12 @@ final class TabStore {
     /// Deletes the row and removes the tab from the snapshot, clearing the
     /// selection when it pointed at the deleted tab.
     func deleteTab(id: UUID) throws {
+        let deletedGroupID = try record(id: id)?.groupId
         if let record = try self.record(id: id) {
             context.delete(record)
+        }
+        if let deletedGroupID, let ownerGroup = try group(id: deletedGroupID), ownerGroup.selectedTabId == id {
+            ownerGroup.selectedTabId = nil
         }
         if let snapshot = try snapshotRow() {
             let order = Self.decodeOrder(of: snapshot).filter { $0 != id }
@@ -74,6 +84,9 @@ final class TabStore {
             snapshot.tabIdsEncoded = Self.encodeOrder(order)
             if snapshot.selectedTabId == id {
                 snapshot.selectedTabId = nil
+            }
+            if snapshot.selectedUngroupedTabId == id {
+                snapshot.selectedUngroupedTabId = nil
             }
         }
         try context.save()
@@ -87,6 +100,7 @@ final class TabStore {
 
     /// Updates the selection without touching the strip order.
     func select(id: UUID) throws {
+        try updateScopeSelection(forSelectedID: id)
         try writeSnapshot(
             tabIds: snapshotOrder(),
             selectedTabId: id
@@ -103,21 +117,32 @@ final class TabStore {
         for tab in capped {
             try insertOrUpdate(tab)
         }
-        try writeSnapshot(tabIds: capped.map(\.id), selectedTabId: selected)
+        if let selected, let selectedTab = capped.first(where: { $0.id == selected }), let gid = selectedTab.groupId, let grp = try group(id: gid) {
+            grp.selectedTabId = selected
+        }
+        try writeSnapshot(tabIds: capped.map(\.id), selectedTabId: selected, tabs: capped)
     }
 
     /// Restores the strip in saved order. Ids without a persisted row and a
     /// selection that no longer resolves are dropped.
     func loadSession() -> (tabs: [TabRecord], selected: UUID?) {
+        let extended = loadExtendedSession()
+        return (extended.tabs, extended.selected)
+    }
+
+    /// Restores strip order, global selection, and remembered ungrouped selection.
+    func loadExtendedSession() -> LoadedTabSession {
         let snapshot: TabSession?
         do {
             snapshot = try snapshotRow()
         } catch {
             Logger(subsystem: "com.volcrypt.OuterView", category: "Persistence")
                 .error("loadSession failed: \(error.localizedDescription, privacy: .public)")
-            return ([], nil)
+            return LoadedTabSession(tabs: [], selected: nil, selectedUngrouped: nil)
         }
-        guard let snapshot else { return ([], nil) }
+        guard let snapshot else {
+            return LoadedTabSession(tabs: [], selected: nil, selectedUngrouped: nil)
+        }
         let orderedIds: [UUID] = Self.decodeOrder(of: snapshot)
         var byID: [UUID: TabRecord] = [:]
         for record in allRecords() {
@@ -145,14 +170,19 @@ final class TabStore {
         let selected = snapshot.selectedTabId.flatMap { selectedID in
             tabs.first { $0.id == selectedID }?.id
         }
-        return (tabs, selected)
+        let selectedUngrouped = snapshot.selectedUngroupedTabId.flatMap { ungroupedID in
+            tabs.first { $0.id == ungroupedID && $0.groupId == nil }?.id
+        }
+        return LoadedTabSession(tabs: tabs, selected: selected, selectedUngrouped: selectedUngrouped)
     }
 
     // MARK: - Groups
 
     @discardableResult
     func createGroup(name: String) throws -> TabGroup {
-        let group = try TabGroup(name: Self.normalizedGroupName(name), createdAt: Date())
+        let clean = try Self.normalizedGroupName(name)
+        let nextOrder = (fetchGroups().map(\.sortOrder).max() ?? -1) + 1
+        let group = TabGroup(name: clean, createdAt: Date(), sortOrder: nextOrder)
         context.insert(group)
         try context.save()
         return group
@@ -160,7 +190,10 @@ final class TabStore {
 
     func fetchGroups() -> [TabGroup] {
         let descriptor = FetchDescriptor<TabGroup>(
-            sortBy: [SortDescriptor(\.createdAt, order: .forward)]
+            sortBy: [
+                SortDescriptor(\.sortOrder, order: .forward),
+                SortDescriptor(\.createdAt, order: .forward)
+            ]
         )
         do {
             return try context.fetch(descriptor)
@@ -180,10 +213,61 @@ final class TabStore {
         try context.save()
     }
 
-    func deleteGroup(id: UUID) throws {
+    func reorderGroups(orderedIDs: [UUID]) throws {
+        let existing = fetchGroups()
+        guard !existing.isEmpty else { return }
+        let byID = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0) })
+        var seen = Set<UUID>()
+        var ordered: [TabGroup] = []
+        for id in orderedIDs {
+            guard let group = byID[id], !seen.contains(id) else { continue }
+            seen.insert(id)
+            ordered.append(group)
+        }
+        for group in existing where !seen.contains(group.id) {
+            ordered.append(group)
+        }
+        for (index, group) in ordered.enumerated() {
+            group.sortOrder = index
+        }
+        try context.save()
+    }
+
+    func updateGroupSelectedTab(groupId: UUID, selectedTabId: UUID?) throws {
+        guard let group = try group(id: groupId) else {
+            throw TabStoreError.groupNotFound
+        }
+        if let selectedTabId,
+           let tab = try record(id: selectedTabId),
+           tab.groupId == groupId
+        {
+            group.selectedTabId = selectedTabId
+        } else {
+            group.selectedTabId = nil
+        }
+        try context.save()
+    }
+
+    func deleteGroup(id: UUID, closeTabs: Bool = false) throws {
         guard let group = try group(id: id) else { return }
-        for record in allRecords() where record.groupId == id {
-            record.groupId = nil
+        let members = allRecords().filter { $0.groupId == id }
+        if closeTabs {
+            let memberIDs = Set(members.map(\.id))
+            for record in members {
+                context.delete(record)
+            }
+            if let snapshot = try snapshotRow() {
+                let order = Self.decodeOrder(of: snapshot).filter { !memberIDs.contains($0) }
+                snapshot.tabIds = order
+                snapshot.tabIdsEncoded = Self.encodeOrder(order)
+                if let sel = snapshot.selectedTabId, memberIDs.contains(sel) {
+                    snapshot.selectedTabId = nil
+                }
+            }
+        } else {
+            for record in members {
+                record.groupId = nil
+            }
         }
         context.delete(group)
         try context.save()
@@ -196,7 +280,17 @@ final class TabStore {
         guard let record = try record(id: id) else {
             throw TabStoreError.tabNotFound
         }
+        let previousGroupID = record.groupId
         record.groupId = groupId
+        if let previousGroupID, previousGroupID != groupId,
+           let oldGroup = try group(id: previousGroupID),
+           oldGroup.selectedTabId == id
+        {
+            oldGroup.selectedTabId = nil
+        }
+        if groupId != nil, let snapshot = try snapshotRow(), snapshot.selectedUngroupedTabId == id {
+            snapshot.selectedUngroupedTabId = nil
+        }
         try context.save()
     }
 
@@ -288,7 +382,18 @@ final class TabStore {
         )
     }
 
-    private func writeSnapshot(tabIds: [UUID], selectedTabId: UUID?) throws {
+    private func updateScopeSelection(forSelectedID id: UUID) throws {
+        guard let tab = try record(id: id) else { return }
+        if let gid = tab.groupId, let ownerGroup = try group(id: gid) {
+            ownerGroup.selectedTabId = id
+        }
+    }
+
+    private func writeSnapshot(
+        tabIds: [UUID],
+        selectedTabId: UUID?,
+        tabs: [TabRecord]? = nil
+    ) throws {
         let capped = Array(tabIds.prefix(Limits.records))
         let snapshot: TabSession
         if let existing = try snapshotRow() {
@@ -301,7 +406,18 @@ final class TabStore {
         snapshot.tabIdsEncoded = Self.encodeOrder(capped)
         // Private or missing selections never persist: only an id present in
         // the filtered strip survives the write.
-        snapshot.selectedTabId = selectedTabId.flatMap { capped.contains($0) ? $0 : nil }
+        let validSelected = selectedTabId.flatMap { capped.contains($0) ? $0 : nil }
+        snapshot.selectedTabId = validSelected
+        if let validSelected {
+            let resolvedGroupID: UUID? = if let tabs, let matching = tabs.first(where: { $0.id == validSelected }) {
+                matching.groupId
+            } else {
+                try record(id: validSelected)?.groupId
+            }
+            if resolvedGroupID == nil {
+                snapshot.selectedUngroupedTabId = validSelected
+            }
+        }
         try context.save()
     }
 

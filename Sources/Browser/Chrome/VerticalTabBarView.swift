@@ -19,6 +19,7 @@ final class VerticalTabBarView: UIView {
     var onSelectTab: (@MainActor (UUID) -> Void)?
     var onCloseTab: (@MainActor (UUID) -> Void)?
     var onNewTab: (@MainActor () -> Void)?
+    var moveToGroupMenuProvider: (@MainActor (UUID) -> UIMenu?)?
 
     var showsNewTabButton: Bool = false {
         didSet {
@@ -83,6 +84,9 @@ final class VerticalTabBarView: UIView {
             }
             itemView.onClose = { [weak self] in
                 self?.onCloseTab?(tab.id)
+            }
+            itemView.moveMenuProvider = { [weak self] in
+                self?.moveToGroupMenuProvider?(tab.id)
             }
             itemViews[tab.id] = itemView
             stackView.addArrangedSubview(itemView)
@@ -154,6 +158,7 @@ final class VerticalTabBarView: UIView {
 final class VerticalTabItemView: UIView, UIContextMenuInteractionDelegate {
     var onTap: (@MainActor () -> Void)?
     var onClose: (@MainActor () -> Void)?
+    var moveMenuProvider: (@MainActor () -> UIMenu?)?
 
     private let item: TabOverviewItem
     private let isTabSelected: Bool
@@ -276,6 +281,10 @@ final class VerticalTabItemView: UIView, UIContextMenuInteractionDelegate {
                     UIPasteboard.general.url = url
                 }
                 actions.append(copyAction)
+            }
+
+            if let moveMenu = self.moveMenuProvider?() {
+                actions.append(moveMenu)
             }
 
             let closeAction = UIAction(

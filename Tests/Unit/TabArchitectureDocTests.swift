@@ -24,4 +24,12 @@ final class TabArchitectureDocTests: XCTestCase {
         XCTAssertTrue(text.contains("5 live views"))
         XCTAssertTrue(text.contains("livePageLimit"))
     }
+
+    func testDocMatchesScope() throws {
+        let text = try architectureText()
+        XCTAssertTrue(text.contains("TabScope"))
+        XCTAssertTrue(text.contains("privateBrowsing"))
+        XCTAssertTrue(text.contains("standard"))
+        XCTAssertTrue(text.contains("group"))
+    }
 }

@@ -1,31 +1,30 @@
-//
-//  TabGroupPickerBar.swift
-//  OuterView
-//
+// TabOverview — Scrollable, auto-expanding Liquid Glass capsule for mode and tab group switching.
 
 import UIKit
 
-/// Live scrub selection. Derived purely from privacy + group filter.
+/// Live scrub or tap target derived from privacy mode and group identity.
 enum PickerSelection: Equatable, Sendable {
     case allStandard
     case `private`
     case group(UUID)
 }
 
-/// Safari-exact bottom tab group segmented picker bar.
-///
-/// Features matching Safari.png:
-/// - Continuous floating blurred capsule container at the bottom center.
-/// - Segmented options: "Private" and "X Tabs" (plus any named tab groups) side-by-side.
-/// - Active sliding pill: A prominent rounded pill sits behind the currently active segment.
-/// - Tap active segment (the pill): Opens the Tab Groups management sheet with options.
-/// - Tap inactive segment: Smoothly slides the pill over and switches mode/group.
-/// - Drag / Pan: Smoothly slides the pill horizontally between segments with haptics, snapping on release.
+/// Safari-faithful bottom capsule hosting Private, Standard count, and named Tab Groups.
+/// Expands smoothly up to available width, scrolls horizontally on overflow, and supports scrubbing and drop targets.
 @MainActor
-final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
+final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate, UIDropInteractionDelegate {
+    nonisolated static let barHeight: CGFloat = 44
+    nonisolated static let minBarWidth: CGFloat = 160
+    nonisolated static let minSegmentWidth: CGFloat = 56
+    nonisolated static let maxSegmentWidth: CGFloat = 180
+    nonisolated static let segmentSpacing: CGFloat = 2
+    nonisolated static let horizontalPadding: CGFloat = 4
+
     var onTap: (@MainActor () -> Void)?
     var onScrubSelect: (@MainActor (PickerSelection) -> Void)?
     var onScrubEnd: (@MainActor (PickerSelection) -> Void)?
+    var groupMenuProvider: (@MainActor (UUID) -> UIMenu?)?
+    var onDropTabIDs: (@MainActor ([UUID], PickerSelection) -> Void)?
 
     // MARK: - Pure Derivation Helpers
 
@@ -60,7 +59,10 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
     // MARK: - Subviews
 
     private let backgroundView = UIVisualEffectView(effect: GlassEffect.make())
+    let scrollView = UIScrollView()
+    private let contentView = UIView()
     let slidingPillView = UIView()
+    private let dropHighlightView = UIView()
     let segmentStack = UIStackView()
 
     // MARK: - State
@@ -78,18 +80,25 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
     private var isPanning = false
     private var panStartIndex = 0
     private var lastScrubNotified: PickerSelection?
+    private var dropHoveredIndex: Int?
+    private var needsScrollToActive = false
     private let feedbackGenerator = UISelectionFeedbackGenerator()
-
-    // MARK: - Gestures
-
     private let panGesture = UIPanGestureRecognizer()
+
+    var isOverflowing: Bool {
+        max(scrollView.contentSize.width, contentView.bounds.width) > bounds.width + 1
+    }
 
     // MARK: - Lifecycle
 
     override var intrinsicContentSize: CGSize {
-        let stackWidth = segmentStack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width
-        let minWidth: CGFloat = 160
-        return CGSize(width: max(minWidth, stackWidth + 8), height: 44)
+        let buttonsWidth = segmentButtons.reduce(CGFloat(0)) { partial, button in
+            let measured = ceil(button.intrinsicContentSize.width)
+            return partial + min(Self.maxSegmentWidth, max(Self.minSegmentWidth, measured))
+        }
+        let spacingWidth = CGFloat(max(0, segmentButtons.count - 1)) * Self.segmentSpacing
+        let totalWidth = buttonsWidth + spacingWidth + (Self.horizontalPadding * 2)
+        return CGSize(width: max(Self.minBarWidth, totalWidth), height: Self.barHeight)
     }
 
     override init(frame: CGRect) {
@@ -105,28 +114,67 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        scrollView.layoutIfNeeded()
+        contentView.layoutIfNeeded()
         segmentStack.layoutIfNeeded()
         let radius = bounds.height / 2
         backgroundView.layer.cornerRadius = radius
         backgroundView.clipsToBounds = true
         layer.cornerRadius = radius
         clipsToBounds = true
+        updateScrollMetrics()
 
         if !isPanning, activeIndex < segmentButtons.count {
             positionPill(at: activeIndex, animated: false)
+            if needsScrollToActive, bounds.width > 0 {
+                needsScrollToActive = false
+                scrollSegmentToVisible(at: activeIndex, animated: false)
+            }
         }
     }
 
     // MARK: - Public Render
 
-    func render(state: TabGroupsSheetState) {
+    func render(state: TabGroupsSheetState, animated: Bool = false) {
+        let previousSelections = segmentSelections
+        let previousActive = activeIndex
         currentState = state
         rebuildSegments(for: state)
         accessibilityLabel = "Tab groups picker"
         accessibilityValue = Self.compactTitle(for: state)
         accessibilityHint = "Tap selected pill for options, tap another segment or drag to switch"
         invalidateIntrinsicContentSize()
+        needsScrollToActive = true
         setNeedsLayout()
+
+        let structureChanged = previousSelections != segmentSelections
+        let activeChanged = previousActive != activeIndex
+        let shouldAnimate = animated && window != nil && (structureChanged || activeChanged)
+
+        if shouldAnimate {
+            UIView.animate(
+                withDuration: 0.32,
+                delay: 0,
+                usingSpringWithDamping: 0.84,
+                initialSpringVelocity: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.superview?.layoutIfNeeded()
+                self.layoutIfNeeded()
+                if !self.isPanning, self.activeIndex < self.segmentButtons.count {
+                    self.positionPill(at: self.activeIndex, animated: false)
+                }
+            }
+            needsScrollToActive = false
+            scrollSegmentToVisible(at: activeIndex, animated: true)
+        } else if bounds.width > 0 {
+            layoutIfNeeded()
+            if !isPanning, activeIndex < segmentButtons.count {
+                positionPill(at: activeIndex, animated: false)
+                needsScrollToActive = false
+                scrollSegmentToVisible(at: activeIndex, animated: false)
+            }
+        }
     }
 
     // MARK: - Setup
@@ -138,7 +186,18 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
         backgroundView.isUserInteractionEnabled = false
         addSubview(backgroundView)
 
-        // The sliding pill highlight behind the active segment (Safari.png style)
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.bounces = true
+        scrollView.alwaysBounceVertical = false
+        scrollView.clipsToBounds = true
+        addSubview(scrollView)
+
+        contentView.translatesAutoresizingMaskIntoConstraints = false
+        contentView.backgroundColor = .clear
+        scrollView.addSubview(contentView)
+
         slidingPillView.backgroundColor = UIColor { trait in
             trait.userInterfaceStyle == .dark
                 ? UIColor(white: 0.38, alpha: 0.65)
@@ -146,14 +205,27 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
         }
         slidingPillView.isUserInteractionEnabled = false
         slidingPillView.clipsToBounds = true
-        addSubview(slidingPillView)
+        contentView.addSubview(slidingPillView)
+
+        dropHighlightView.backgroundColor = UIColor.tintColor.withAlphaComponent(0.22)
+        dropHighlightView.layer.borderWidth = 1.5
+        dropHighlightView.layer.borderColor = UIColor.tintColor.cgColor
+        dropHighlightView.isUserInteractionEnabled = false
+        dropHighlightView.isHidden = true
+        dropHighlightView.clipsToBounds = true
+        contentView.addSubview(dropHighlightView)
 
         segmentStack.axis = .horizontal
         segmentStack.alignment = .fill
-        segmentStack.distribution = .fillProportionally
-        segmentStack.spacing = 2
+        segmentStack.distribution = .fill
+        segmentStack.spacing = Self.segmentSpacing
         segmentStack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(segmentStack)
+        contentView.addSubview(segmentStack)
+
+        let minContentWidth = contentView.widthAnchor.constraint(
+            greaterThanOrEqualTo: scrollView.frameLayoutGuide.widthAnchor
+        )
+        minContentWidth.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
             backgroundView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -161,12 +233,31 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
             backgroundView.topAnchor.constraint(equalTo: topAnchor),
             backgroundView.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            heightAnchor.constraint(equalToConstant: 44),
+            heightAnchor.constraint(equalToConstant: Self.barHeight),
 
-            segmentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            segmentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            segmentStack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            segmentStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4)
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            contentView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+            contentView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+            contentView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            contentView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            contentView.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
+            minContentWidth,
+
+            segmentStack.leadingAnchor.constraint(
+                greaterThanOrEqualTo: contentView.leadingAnchor,
+                constant: Self.horizontalPadding
+            ),
+            segmentStack.trailingAnchor.constraint(
+                lessThanOrEqualTo: contentView.trailingAnchor,
+                constant: -Self.horizontalPadding
+            ),
+            segmentStack.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+            segmentStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
+            segmentStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
         ])
 
         isAccessibilityElement = false
@@ -179,6 +270,13 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
         panGesture.addTarget(self, action: #selector(handlePan(_:)))
         panGesture.maximumNumberOfTouches = 1
         addGestureRecognizer(panGesture)
+        addInteraction(UIDropInteraction(delegate: self))
+    }
+
+    private func updateScrollMetrics() {
+        let overflows = contentView.bounds.width > scrollView.bounds.width + 1
+        scrollView.isScrollEnabled = overflows && !isPanning
+        scrollView.alwaysBounceHorizontal = overflows
     }
 
     // MARK: - Segments Construction
@@ -187,16 +285,13 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
         var newSelections: [PickerSelection] = []
         var newTitles: [String] = []
 
-        // 1. Private Segment
         newSelections.append(.private)
         newTitles.append("Private")
 
-        // 2. All Standard Tabs Segment (Count title e.g. "2 Tabs" or "1 Tab")
         let standardCountTitle = TabOverviewViewController.tabsCapsuleCountTitle(count: state.standardCount)
         newSelections.append(.allStandard)
         newTitles.append(standardCountTitle)
 
-        // 3. Any Custom Tab Groups
         for group in state.groups {
             guard let id = group.id else { continue }
             newSelections.append(.group(id))
@@ -221,10 +316,6 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
             }
             activeIndex = newActiveIndex
             updateButtonColors()
-            if !isPanning {
-                segmentStack.layoutIfNeeded()
-                positionPill(at: activeIndex, animated: false)
-            }
             return
         }
 
@@ -241,28 +332,41 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
 
         activeIndex = newActiveIndex
         updateButtonColors()
-        segmentStack.layoutIfNeeded()
-        if !isPanning {
-            positionPill(at: activeIndex, animated: false)
-        }
     }
 
     private func appendSegment(title: String, selection: PickerSelection) {
         var config = UIButton.Configuration.plain()
         config.title = title
+        config.titleLineBreakMode = .byTruncatingTail
         config.baseForegroundColor = .secondaryLabel
-        config.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16)
+        config.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14)
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var outgoing = incoming
             outgoing.font = .systemFont(ofSize: 15, weight: .semibold)
             return outgoing
         }
 
-        let button = UIButton(configuration: config)
+        let button = PickerSegmentButton(configuration: config)
+        button.titleLabel?.numberOfLines = 1
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let maxConstraint = button.widthAnchor.constraint(lessThanOrEqualToConstant: Self.maxSegmentWidth)
+        maxConstraint.priority = .required
+        let minConstraint = button.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.minSegmentWidth)
+        minConstraint.priority = .defaultHigh
+        NSLayoutConstraint.activate([maxConstraint, minConstraint])
+
         button.addAction(UIAction { [weak self, weak button] _ in
             guard let self, let button, let index = self.segmentButtons.firstIndex(of: button) else { return }
             self.handleSegmentTap(at: index)
         }, for: .touchUpInside)
+
+        if case let .group(groupID) = selection {
+            button.menuProvider = { [weak self] in
+                self?.groupMenuProvider?(groupID)
+            }
+            button.installContextMenu()
+        }
 
         segmentStack.addArrangedSubview(button)
         segmentButtons.append(button)
@@ -297,10 +401,11 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
 
     private func positionPill(at index: Int, animated: Bool) {
         guard index < segmentButtons.count else { return }
+        contentView.layoutIfNeeded()
         segmentStack.layoutIfNeeded()
         let button = segmentButtons[index]
         button.layoutIfNeeded()
-        let buttonFrame = button.convert(button.bounds, to: self)
+        let buttonFrame = button.convert(button.bounds, to: contentView)
         guard buttonFrame.width > 0 else { return }
 
         slidingPillView.layer.cornerRadius = buttonFrame.height / 2
@@ -310,7 +415,7 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
                 delay: 0,
                 usingSpringWithDamping: 0.82,
                 initialSpringVelocity: 0,
-                options: [.beginFromCurrentState]
+                options: [.beginFromCurrentState, .allowUserInteraction]
             ) {
                 self.slidingPillView.frame = buttonFrame
             }
@@ -319,14 +424,29 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    func scrollSegmentToVisible(at index: Int, animated: Bool) {
+        scrollView.layoutIfNeeded()
+        contentView.layoutIfNeeded()
+        let contentWidth = max(scrollView.contentSize.width, contentView.bounds.width)
+        guard index < segmentButtons.count,
+              contentWidth > scrollView.bounds.width + 1,
+              scrollView.bounds.width > 0
+        else { return }
+        let button = segmentButtons[index]
+        let frameInContent = button.convert(button.bounds, to: contentView)
+        let targetCenterX = frameInContent.midX
+        let rawOffsetX = targetCenterX - (scrollView.bounds.width / 2)
+        let maxOffsetX = max(0, contentWidth - scrollView.bounds.width)
+        let clampedX = min(max(0, rawOffsetX), maxOffsetX)
+        scrollView.setContentOffset(CGPoint(x: clampedX, y: 0), animated: animated)
+    }
+
     // MARK: - Interactions
 
     private func handleSegmentTap(at index: Int) {
         if index == activeIndex {
-            // Tapping the active pill opens the Tab Groups management sheet immediately
             onTap?()
         } else {
-            // Tapping an inactive segment slides the pill over and selects it
             selectSegment(at: index, animated: true, notify: true)
         }
     }
@@ -336,6 +456,7 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
         activeIndex = index
         updateButtonColors()
         positionPill(at: index, animated: animated)
+        scrollSegmentToVisible(at: index, animated: animated)
         if notify {
             onScrubEnd?(segmentSelections[index])
         }
@@ -346,20 +467,22 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
         case .began:
             guard segmentSelections.count > 1 else { return }
             isPanning = true
+            scrollView.isScrollEnabled = false
             panStartIndex = activeIndex
             lastScrubNotified = nil
             feedbackGenerator.prepare()
-            updatePillForPan(at: pan.location(in: segmentStack))
+            updatePillForPan(inBar: pan.location(in: self))
 
         case .changed:
             guard isPanning else { return }
-            updatePillForPan(at: pan.location(in: segmentStack))
+            updatePillForPan(inBar: pan.location(in: self))
 
         case .ended:
             guard isPanning else { return }
             isPanning = false
-            let finalIndex = nearestIndex(to: pan.location(in: segmentStack))
-            // The final tick already applied this selection; commit visually without re-notifying.
+            updateScrollMetrics()
+            let pointInStack = pan.location(in: segmentStack)
+            let finalIndex = nearestIndex(to: pointInStack)
             if finalIndex < segmentSelections.count,
                segmentSelections[finalIndex] == lastScrubNotified
             {
@@ -372,6 +495,7 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
         case .cancelled, .failed:
             guard isPanning else { return }
             isPanning = false
+            updateScrollMetrics()
             lastScrubNotified = nil
             selectSegment(at: panStartIndex, animated: true, notify: true)
 
@@ -380,8 +504,10 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    private func updatePillForPan(at point: CGPoint) {
-        let nearest = nearestIndex(to: point)
+    private func updatePillForPan(inBar barPoint: CGPoint) {
+        autoScrollIfNeeded(barPointX: barPoint.x)
+        let stackPoint = convert(barPoint, to: segmentStack)
+        let nearest = nearestIndex(to: stackPoint)
         if nearest != activeIndex {
             activeIndex = nearest
             feedbackGenerator.selectionChanged()
@@ -393,19 +519,34 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
             }
         }
 
-        // Live spring track to the hovered segment
         guard nearest < segmentButtons.count else { return }
         let button = segmentButtons[nearest]
-        let buttonFrame = button.convert(button.bounds, to: self)
+        let buttonFrame = button.convert(button.bounds, to: contentView)
         slidingPillView.layer.cornerRadius = buttonFrame.height / 2
         UIView.animate(
             withDuration: 0.2,
             delay: 0,
             usingSpringWithDamping: 0.85,
             initialSpringVelocity: 0,
-            options: [.beginFromCurrentState]
+            options: [.beginFromCurrentState, .allowUserInteraction]
         ) {
             self.slidingPillView.frame = buttonFrame
+        }
+    }
+
+    private func autoScrollIfNeeded(barPointX: CGFloat) {
+        guard isOverflowing, scrollView.bounds.width > 60 else { return }
+        let edgeZone: CGFloat = 36
+        let step: CGFloat = 12
+        let maxOffsetX = max(0, scrollView.contentSize.width - scrollView.bounds.width)
+        var offsetX = scrollView.contentOffset.x
+        if barPointX < edgeZone {
+            offsetX = max(0, offsetX - step)
+        } else if barPointX > bounds.width - edgeZone {
+            offsetX = min(maxOffsetX, offsetX + step)
+        }
+        if offsetX != scrollView.contentOffset.x {
+            scrollView.contentOffset = CGPoint(x: offsetX, y: 0)
         }
     }
 
@@ -427,8 +568,106 @@ final class TabGroupPickerBar: UIView, UIGestureRecognizerDelegate {
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === panGesture {
-            return segmentSelections.count > 1
+            guard segmentSelections.count > 1 else { return false }
+            let velocity = panGesture.velocity(in: self)
+            guard abs(velocity.x) >= abs(velocity.y) else { return false }
+            if isOverflowing {
+                // When overflowing, scrubbing starts from the active pill so inactive areas scroll freely.
+                let touchInContent = panGesture.location(in: contentView)
+                return slidingPillView.frame.insetBy(dx: -8, dy: -6).contains(touchInContent)
+            }
+            return true
         }
         return true
+    }
+
+    // MARK: - UIDropInteractionDelegate
+
+    func dropInteraction(_: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+        session.localDragSession != nil && session.items.contains { $0.localObject is UUID }
+    }
+
+    func dropInteraction(_: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        guard session.localDragSession != nil else {
+            clearDropHighlight()
+            return UIDropProposal(operation: .forbidden)
+        }
+        let stackPoint = session.location(in: segmentStack)
+        let candidateIndex = nearestIndex(to: stackPoint)
+        guard candidateIndex < segmentSelections.count else {
+            clearDropHighlight()
+            return UIDropProposal(operation: .forbidden)
+        }
+        let targetSelection = segmentSelections[candidateIndex]
+        // Private tabs stay strictly ephemeral and never accept cross-mode drops.
+        guard targetSelection != .private else {
+            clearDropHighlight()
+            return UIDropProposal(operation: .forbidden)
+        }
+        updateDropHighlight(at: candidateIndex)
+        return UIDropProposal(operation: .move)
+    }
+
+    func dropInteraction(_: UIDropInteraction, sessionDidExit _: UIDropSession) {
+        clearDropHighlight()
+    }
+
+    func dropInteraction(_: UIDropInteraction, sessionDidEnd _: UIDropSession) {
+        clearDropHighlight()
+    }
+
+    func dropInteraction(_: UIDropInteraction, performDrop session: UIDropSession) {
+        let stackPoint = session.location(in: segmentStack)
+        let candidateIndex = nearestIndex(to: stackPoint)
+        clearDropHighlight()
+        guard candidateIndex < segmentSelections.count else { return }
+        let targetSelection = segmentSelections[candidateIndex]
+        guard targetSelection != .private else { return }
+        let droppedIDs = session.items.compactMap { $0.localObject as? UUID }
+        guard !droppedIDs.isEmpty else { return }
+        feedbackGenerator.selectionChanged()
+        onDropTabIDs?(droppedIDs, targetSelection)
+    }
+
+    private func updateDropHighlight(at index: Int) {
+        guard index < segmentButtons.count else {
+            clearDropHighlight()
+            return
+        }
+        if dropHoveredIndex != index {
+            dropHoveredIndex = index
+            feedbackGenerator.selectionChanged()
+        }
+        let button = segmentButtons[index]
+        let frame = button.convert(button.bounds, to: contentView)
+        dropHighlightView.frame = frame
+        dropHighlightView.layer.cornerRadius = frame.height / 2
+        dropHighlightView.isHidden = false
+    }
+
+    private func clearDropHighlight() {
+        dropHoveredIndex = nil
+        dropHighlightView.isHidden = true
+    }
+}
+
+/// Segment button supporting long-press context menus without blocking single-tap switching.
+@MainActor
+private final class PickerSegmentButton: UIButton {
+    var menuProvider: (@MainActor () -> UIMenu?)?
+
+    func installContextMenu() {
+        isContextMenuInteractionEnabled = true
+        showsMenuAsPrimaryAction = false
+    }
+
+    override func contextMenuInteraction(
+        _: UIContextMenuInteraction,
+        configurationForMenuAtLocation _: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        guard menuProvider != nil else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            self?.menuProvider?()
+        }
     }
 }

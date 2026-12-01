@@ -93,26 +93,33 @@ extension BrowserRootViewController {
         }
     }
 
-    func refreshOverview(groups: [TabGroup], selectedGroupID: UUID?) {
-        overviewController.setGroups(groups, selectedGroupID: selectedGroupID)
+    func refreshOverview(groups: [TabGroup], selectedGroupID: UUID?, animated: Bool = false) {
+        overviewController.setGroups(groups, selectedGroupID: selectedGroupID, animated: animated)
         overviewController.setItems(overviewItems(groups: groups), selectedID: selectedTabID)
+        if isOverviewVisible {
+            applyOverviewChromeItems()
+        }
         updateTabStrip()
     }
 
     func closeTab(id: UUID, replacementIfEmpty replacement: TabOverviewItem?) {
         let closedSelected = selectedTabID == id
-        let wasPrivate = tabs.first(where: { $0.id == id })?.isPrivate ?? overviewMode.isPrivate
+        let closedRecord = tabs.first(where: { $0.id == id })
+        let closedScope = TabScope(
+            isPrivate: closedRecord?.isPrivate ?? overviewMode.isPrivate,
+            groupID: closedRecord?.isPrivate == true ? nil : (closedRecord?.groupId ?? overviewController.selectedGroupID)
+        )
         removeTabs(ids: [id])
-        let wasLastTab = tabs.isEmpty
+        let wasLastInScope = !tabs.contains {
+            TabScope(isPrivate: $0.isPrivate, groupID: $0.groupId) == closedScope
+        }
         if let replacement {
-            // Last-card safe: the grid already inserted this id, so the owner
-            // materializes that exact tab instead of inventing a second one.
             let record = TabRecord(
                 id: replacement.id,
                 url: replacement.url,
                 title: replacement.title,
                 isPrivate: replacement.isPrivate,
-                groupId: replacement.groupId
+                groupId: replacement.isPrivate ? nil : replacement.groupId
             )
             tabs.append(record)
             tabPool.create(record)
@@ -121,8 +128,15 @@ extension BrowserRootViewController {
             } catch {
                 logPersistenceError(error, operation: "upsertTab")
             }
-            selectedTabID = record.id
-            if wasLastTab {
+            if closedSelected || activeScope == closedScope {
+                selectedTabID = record.id
+                if record.isPrivate {
+                    lastSelectedPrivateTabID = record.id
+                } else if record.groupId == nil {
+                    lastSelectedUngroupedTabID = record.id
+                }
+            }
+            if wasLastInScope, activeScope == closedScope {
                 if closedSelected, isFindActive {
                     endFind()
                 }
@@ -133,12 +147,12 @@ extension BrowserRootViewController {
                 setOverviewVisible(false)
                 return
             }
-            persistStripAndRefresh(closedSelected: closedSelected, fallbackIsPrivate: replacement.isPrivate)
+            persistStripAndRefresh(closedSelected: closedSelected, fallbackScope: closedScope)
             if isOverviewVisible {
                 applyOverviewChromeItems()
             }
         } else {
-            persistStripAndRefresh(closedSelected: closedSelected, fallbackIsPrivate: wasPrivate)
+            persistStripAndRefresh(closedSelected: closedSelected, fallbackScope: closedScope)
             if isOverviewVisible {
                 applyOverviewChromeItems()
             }
@@ -146,34 +160,41 @@ extension BrowserRootViewController {
     }
 
     func closeAllTabs(in mode: TabOverviewMode) {
-        let ids = Set(tabs.filter { $0.isPrivate == mode.isPrivate }.map(\.id))
+        let scope: TabScope = mode.isPrivate
+            ? .privateBrowsing
+            : TabScope(isPrivate: false, groupID: overviewController.selectedGroupID)
+        closeAllTabs(inScope: scope)
+    }
+
+    func closeAllTabs(inScope scope: TabScope) {
+        let ids = Set(
+            tabs.filter { TabScope(isPrivate: $0.isPrivate, groupID: $0.groupId) == scope }.map(\.id)
+        )
         guard !ids.isEmpty else { return }
         let closedSelected = selectedTabID.map(ids.contains) ?? false
         removeTabs(ids: ids)
-        if tabs.isEmpty {
-            if closedSelected, isFindActive {
-                endFind()
-            }
-            let record = TabRecord(isPrivate: mode.isPrivate)
-            tabs.append(record)
-            tabPool.create(record)
-            do {
-                try tabStore?.upsertTab(record)
-            } catch {
-                logPersistenceError(error, operation: "upsertTab")
-            }
-            selectedTabID = record.id
-            persistStrip()
-            if let selected = selectedTabID, tabs.contains(where: { $0.id == selected }) {
-                displaySelectedTab()
-            }
-            setOverviewVisible(false)
-            return
+        if closedSelected, isFindActive {
+            endFind()
         }
-        persistStripAndRefresh(closedSelected: closedSelected, fallbackIsPrivate: mode.isPrivate)
-        if isOverviewVisible {
-            applyOverviewChromeItems()
+        let record = TabRecord(isPrivate: scope.isPrivate, groupId: scope.groupID)
+        tabs.append(record)
+        tabPool.create(record)
+        do {
+            try tabStore?.upsertTab(record)
+        } catch {
+            logPersistenceError(error, operation: "upsertTab")
         }
+        selectedTabID = record.id
+        if record.isPrivate {
+            lastSelectedPrivateTabID = record.id
+        } else if record.groupId == nil {
+            lastSelectedUngroupedTabID = record.id
+        }
+        persistStrip()
+        if let selected = selectedTabID, tabs.contains(where: { $0.id == selected }) {
+            displaySelectedTab()
+        }
+        setOverviewVisible(false)
     }
 
     private func removeTabs(ids: Set<UUID>) {
@@ -230,15 +251,18 @@ extension BrowserRootViewController {
     }
 
     private func persistStripAndRefresh(closedSelected: Bool) {
-        persistStripAndRefresh(closedSelected: closedSelected, fallbackIsPrivate: overviewMode.isPrivate)
+        persistStripAndRefresh(closedSelected: closedSelected, fallbackScope: activeScope)
     }
 
-    private func persistStripAndRefresh(closedSelected: Bool, fallbackIsPrivate: Bool) {
+    private func persistStripAndRefresh(closedSelected: Bool, fallbackScope: TabScope) {
         if closedSelected, isFindActive {
             endFind()
         }
-        if tabs.isEmpty {
-            let record = TabRecord(isPrivate: fallbackIsPrivate)
+        let hasRemainingInScope = tabs.contains {
+            TabScope(isPrivate: $0.isPrivate, groupID: $0.groupId) == fallbackScope
+        }
+        if !hasRemainingInScope {
+            let record = TabRecord(isPrivate: fallbackScope.isPrivate, groupId: fallbackScope.groupID)
             tabs.append(record)
             tabPool.create(record)
             do {
@@ -247,15 +271,29 @@ extension BrowserRootViewController {
                 logPersistenceError(error, operation: "upsertTab")
             }
             selectedTabID = record.id
+            if record.isPrivate {
+                lastSelectedPrivateTabID = record.id
+            } else if record.groupId == nil {
+                lastSelectedUngroupedTabID = record.id
+            }
         } else if closedSelected {
-            selectedTabID = tabs.last?.id
+            selectedTabID = preferredTabID(in: fallbackScope)
+            if let selected = selectedTabID {
+                if fallbackScope.isPrivate {
+                    lastSelectedPrivateTabID = selected
+                } else if fallbackScope.groupID == nil {
+                    lastSelectedUngroupedTabID = selected
+                }
+            }
         }
         persistStrip()
         if closedSelected, let selected = selectedTabID, tabs.contains(where: { $0.id == selected }) {
             displaySelectedTab()
         }
         if isOverviewVisible {
-            overviewController.setItems(overviewItems(), selectedID: selectedTabID)
+            let groups = overviewGroups()
+            overviewController.setGroups(groups, selectedGroupID: overviewController.selectedGroupID)
+            overviewController.setItems(overviewItems(groups: groups), selectedID: selectedTabID)
         }
         updateTabStrip()
     }
@@ -476,7 +514,7 @@ extension BrowserRootViewController {
             tabStripView.isHidden = true
             return
         }
-        let items = TabOverviewViewController.tabs(overviewItems(), in: overviewMode)
+        let items = TabOverviewViewController.tabsInScope(overviewItems(), scope: activeScope)
         guard items.count >= 2 else {
             tabStripView.isHidden = true
             return
@@ -500,7 +538,7 @@ extension BrowserRootViewController {
             verticalTabBarView.isHidden = true
             return
         }
-        let items = TabOverviewViewController.tabs(overviewItems(), in: overviewMode)
+        let items = TabOverviewViewController.tabsInScope(overviewItems(), scope: activeScope)
         verticalTabBarView.render(tabs: items, selectedID: selectedTabID)
         if shouldHidePortraitChrome(itemCount: items.count) {
             verticalTabBarView.alpha = 0
@@ -516,7 +554,12 @@ extension BrowserRootViewController {
 
 extension BrowserRootViewController: TabOverviewViewControllerDelegate {
     func tabOverview(_ overview: TabOverviewViewController, didSelectTab id: UUID) {
-        setOverviewMode(overview.mode)
+        if let target = tabs.first(where: { $0.id == id }) {
+            let targetScope = TabScope(isPrivate: target.isPrivate, groupID: target.groupId)
+            syncOverviewScope(to: targetScope, animated: false)
+        } else {
+            setOverviewMode(overview.mode)
+        }
         selectTab(id: id)
         setOverviewVisible(false)
     }
@@ -530,39 +573,122 @@ extension BrowserRootViewController: TabOverviewViewControllerDelegate {
     }
 
     func tabOverviewDidRequestNewTab(_: TabOverviewViewController, in mode: TabOverviewMode) {
-        setOverviewMode(mode)
-        createNewTab(isPrivate: mode.isPrivate)
+        let scope: TabScope = mode.isPrivate
+            ? .privateBrowsing
+            : TabScope(isPrivate: false, groupID: overviewController.selectedGroupID)
+        requestNewTabFromOverview(inScope: scope)
+    }
+
+    func tabOverviewDidRequestNewTab(_: TabOverviewViewController, inScope scope: TabScope) {
+        requestNewTabFromOverview(inScope: scope)
+    }
+
+    private func requestNewTabFromOverview(inScope scope: TabScope) {
+        if scope.isPrivate {
+            requestPrivateMode { [weak self] in
+                guard let self else { return }
+                self.syncOverviewScope(to: .privateBrowsing)
+                self.createNewTab(isPrivate: true)
+            }
+        } else {
+            syncOverviewScope(to: scope)
+            createNewTab(isPrivate: false, groupId: scope.groupID)
+        }
     }
 
     func tabOverview(_: TabOverviewViewController, didChangeMode mode: TabOverviewMode) {
         guard mode == .privateMode else {
             setOverviewMode(mode)
+            let scope = TabScope(isPrivate: false, groupID: overviewController.selectedGroupID)
+            if let target = preferredTabID(in: scope) {
+                selectTab(id: target)
+            }
             return
         }
-        requestPrivateMode { [weak self] in self?.setOverviewMode(.privateMode) }
+        requestPrivateMode { [weak self] in
+            guard let self else { return }
+            self.setOverviewMode(.privateMode)
+            if let target = self.preferredTabID(in: .privateBrowsing) {
+                self.selectTab(id: target)
+            }
+        }
+    }
+
+    func tabOverview(_ overview: TabOverviewViewController, didChangeScope scope: TabScope) {
+        if scope.isPrivate {
+            tabOverview(overview, didChangeMode: .privateMode)
+            return
+        }
+        setOverviewMode(.standard)
+        if let target = preferredTabID(in: scope) {
+            selectTab(id: target)
+            if isOverviewVisible {
+                overviewController.selectedID = target
+                overviewController.collectionView.reloadData()
+            }
+        }
+        if isOverviewVisible {
+            applyOverviewChromeItems()
+        }
     }
 
     func tabOverviewDidRequestCloseAll(_: TabOverviewViewController, in mode: TabOverviewMode) {
         closeAllTabs(in: mode)
     }
 
+    func tabOverviewDidRequestCloseAll(_: TabOverviewViewController, inScope scope: TabScope) {
+        closeAllTabs(inScope: scope)
+    }
+
     func tabOverviewDidFinish(_ overview: TabOverviewViewController) {
+        let targetScope = overview.activeScope
         setOverviewMode(overview.mode)
-        setOverviewVisible(false)
+        if let currentID = selectedTabID,
+           let currentRecord = tabs.first(where: { $0.id == currentID }),
+           TabScope(isPrivate: currentRecord.isPrivate, groupID: currentRecord.groupId) == targetScope
+        {
+            setOverviewVisible(false)
+            return
+        }
+        if let existing = preferredTabID(in: targetScope) {
+            selectTab(id: existing)
+            setOverviewVisible(false)
+        } else {
+            createNewTab(isPrivate: targetScope.isPrivate, groupId: targetScope.groupID)
+        }
     }
 
     func tabOverview(_: TabOverviewViewController, didCreateGroup name: String, withTabIDs tabIDs: [UUID]) {
         guard let store = tabStore else { return }
         do {
             let group = try store.createGroup(name: name)
-            // Private tabs are never assigned; they stay off disk entirely,
-            // so a persisted row for them does not exist to assign.
+            var assignedIDs: [UUID] = []
             for record in tabs where tabIDs.contains(record.id) && !record.isPrivate {
                 record.groupId = group.id
                 try store.assignTab(id: record.id, toGroup: group.id)
+                assignedIDs.append(record.id)
             }
-            try store.saveSession(tabs: tabs, selected: selectedTabID)
-            refreshOverview(groups: store.fetchGroups(), selectedGroupID: group.id)
+            let targetSelectedID: UUID
+            if assignedIDs.isEmpty {
+                // Seed a fresh Start Page tab so a newly created group is immediately ready to use.
+                let seedTab = TabRecord(isPrivate: false, groupId: group.id)
+                tabs.append(seedTab)
+                tabPool.create(seedTab)
+                targetSelectedID = seedTab.id
+            } else if let current = selectedTabID, assignedIDs.contains(current) {
+                targetSelectedID = current
+            } else if let lastAssigned = assignedIDs.last {
+                targetSelectedID = lastAssigned
+            } else {
+                targetSelectedID = selectedTabID ?? group.id
+            }
+            try store.saveSession(tabs: tabs, selected: targetSelectedID)
+            let groups = store.fetchGroups()
+            syncOverviewScope(to: .group(group.id), groups: groups, animated: true)
+            if tabs.contains(where: { $0.id == targetSelectedID }) {
+                selectTab(id: targetSelectedID)
+            }
+            refreshOverview(groups: groups, selectedGroupID: group.id, animated: true)
         } catch {
             logPersistenceError(error, operation: "createGroup")
         }
@@ -575,9 +701,17 @@ extension BrowserRootViewController: TabOverviewViewControllerDelegate {
                 tabs[index].groupId = groupId
             }
             try store.assignTab(id: id, toGroup: groupId)
-            try store.saveSession(tabs: tabs, selected: selectedTabID)
+            let currentScope = overview.activeScope
+            if selectedTabID == id,
+               TabScope(isPrivate: false, groupID: groupId) != currentScope,
+               let nextInScope = preferredTabID(in: currentScope)
+            {
+                selectTab(id: nextInScope)
+            } else {
+                try store.saveSession(tabs: tabs, selected: selectedTabID)
+            }
             let groups = store.fetchGroups()
-            refreshOverview(groups: groups, selectedGroupID: overview.selectedGroupID)
+            refreshOverview(groups: groups, selectedGroupID: overview.selectedGroupID, animated: true)
         } catch {
             logPersistenceError(error, operation: "assignTab")
         }
@@ -589,7 +723,7 @@ extension BrowserRootViewController: TabOverviewViewControllerDelegate {
             try store.renameGroup(id: id, name: name)
             try store.saveSession(tabs: tabs, selected: selectedTabID)
             let groups = store.fetchGroups()
-            refreshOverview(groups: groups, selectedGroupID: overview.selectedGroupID)
+            refreshOverview(groups: groups, selectedGroupID: overview.selectedGroupID, animated: true)
         } catch {
             logPersistenceError(error, operation: "renameGroup")
         }
@@ -598,35 +732,93 @@ extension BrowserRootViewController: TabOverviewViewControllerDelegate {
     func tabOverview(_ overview: TabOverviewViewController, didDeleteGroup id: UUID) {
         guard let store = tabStore else { return }
         do {
-            try store.deleteGroup(id: id)
-            for record in tabs where record.groupId == id {
-                record.groupId = nil
+            let memberIDs = Set(tabs.filter { !$0.isPrivate && $0.groupId == id }.map(\.id))
+            let closedSelected = selectedTabID.map(memberIDs.contains) ?? false
+            if !memberIDs.isEmpty {
+                removeTabs(ids: memberIDs)
+            }
+            try store.deleteGroup(id: id, closeTabs: true)
+            let deletingActiveGroup = (overview.selectedGroupID == id)
+            let validGroupID = deletingActiveGroup ? nil : overview.selectedGroupID
+            if deletingActiveGroup || closedSelected {
+                if let fallbackUngrouped = preferredTabID(in: .standard) {
+                    selectedTabID = fallbackUngrouped
+                } else {
+                    let fresh = TabRecord(isPrivate: false, groupId: nil)
+                    tabs.append(fresh)
+                    tabPool.create(fresh)
+                    selectedTabID = fresh.id
+                    lastSelectedUngroupedTabID = fresh.id
+                }
             }
             try store.saveSession(tabs: tabs, selected: selectedTabID)
+            if closedSelected, let selected = selectedTabID, tabs.contains(where: { $0.id == selected }) {
+                displaySelectedTab()
+            }
             let groups = store.fetchGroups()
-            let valid = overview.selectedGroupID == id ? nil : overview.selectedGroupID
-            refreshOverview(groups: groups, selectedGroupID: valid)
+            refreshOverview(groups: groups, selectedGroupID: validGroupID, animated: true)
+            TabOverviewViewController.persistOverviewSelection(
+                mode: overview.mode,
+                groupID: validGroupID,
+                defaults: selectionDefaults
+            )
         } catch {
             logPersistenceError(error, operation: "deleteGroup")
         }
     }
 
+    func tabOverview(_ overview: TabOverviewViewController, didReorderGroups orderedIDs: [UUID]) {
+        guard let store = tabStore else { return }
+        do {
+            try store.reorderGroups(orderedIDs: orderedIDs)
+            let groups = store.fetchGroups()
+            refreshOverview(groups: groups, selectedGroupID: overview.selectedGroupID, animated: true)
+        } catch {
+            logPersistenceError(error, operation: "reorderGroups")
+        }
+    }
+
+    func tabOverview(_: TabOverviewViewController, didBookmarkGroup id: UUID) {
+        guard !isPrivateScopeActive(page: activePage()) else { return }
+        let groupName = overviewGroups().first(where: { $0.id == id })?.name ?? "Saved Tabs"
+        let loadableTabs: [(title: String, url: URL)] = tabs.compactMap { record in
+            guard !record.isPrivate,
+                  record.groupId == id,
+                  let url = record.url,
+                  URLNormalizer.isLoadable(url)
+            else { return nil }
+            let title = HostFormatter.displayTitle(url: url, title: record.title)
+            return (title, url)
+        }
+        guard !loadableTabs.isEmpty else { return }
+        setOverviewVisible(false)
+        let target = BookmarkEditorTarget.addFolderForTabs(defaultTitle: groupName, tabs: loadableTabs)
+        presentBookmarkEditor(for: target)
+    }
+
     func tabOverview(_ overview: TabOverviewViewController, didReorderTabs orderedIDs: [UUID]) {
-        reorderTabs(orderedIDs: orderedIDs, isPrivate: overview.mode.isPrivate)
+        reorderTabs(orderedIDs: orderedIDs, inScope: overview.activeScope)
     }
 
     func reorderTabs(orderedIDs: [UUID], isPrivate: Bool) {
+        let scope: TabScope = isPrivate
+            ? .privateBrowsing
+            : TabScope(isPrivate: false, groupID: overviewController.selectedGroupID)
+        reorderTabs(orderedIDs: orderedIDs, inScope: scope)
+    }
+
+    func reorderTabs(orderedIDs: [UUID], inScope scope: TabScope) {
         var byID: [UUID: TabRecord] = [:]
-        var privacyByID: [UUID: Bool] = [:]
+        var scopeByID: [UUID: TabScope] = [:]
         for record in tabs {
             byID[record.id] = record
-            privacyByID[record.id] = record.isPrivate
+            scopeByID[record.id] = TabScope(isPrivate: record.isPrivate, groupID: record.groupId)
         }
-        let splicedIDs = TabOverviewViewController.spliceTabOrder(
+        let splicedIDs = TabOverviewViewController.spliceScopedTabOrder(
             currentIDs: tabs.map(\.id),
-            privacyByID: privacyByID,
+            scopeByID: scopeByID,
             orderedIDs: orderedIDs,
-            isPrivate: isPrivate
+            scope: scope
         )
         tabs = splicedIDs.compactMap { byID[$0] }
         persistStrip()

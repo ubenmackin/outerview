@@ -223,7 +223,9 @@
                 parentTabID: bareTab.id
             )
             let (productionTabs, _) = tabStore.loadSession()
-            try tabStore.saveSession(tabs: productionTabs + [bareTab, populatedTab], selected: populatedTab.id)
+            let allTabs = productionTabs + [bareTab, populatedTab]
+            try tabStore.saveSession(tabs: allTabs, selected: bareTab.id)
+            try tabStore.saveSession(tabs: allTabs, selected: populatedTab.id)
         }
 
         @MainActor

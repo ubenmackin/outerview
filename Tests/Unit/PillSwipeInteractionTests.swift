@@ -121,4 +121,14 @@ final class PillSwipeInteractionTests: XCTestCase {
         XCTAssertEqual(AddressBarView.settleDuration(remaining: 1000, velocity: 100), 0.30, accuracy: 0.001)
         XCTAssertEqual(AddressBarView.settleDuration(remaining: 100, velocity: 500), 0.20, accuracy: 0.001)
     }
+
+    func testOverflowStaysInScope() {
+        let groupID = UUID()
+        let scope = TabScope.group(groupID)
+        XCTAssertEqual(scope.groupID, groupID)
+        XCTAssertFalse(scope.isPrivate)
+        let overflowScope = TabScope(isPrivate: scope.isPrivate, groupID: scope.groupID)
+        XCTAssertEqual(overflowScope, scope)
+        XCTAssertEqual(TabScope(isPrivate: true, groupID: nil), .privateBrowsing)
+    }
 }

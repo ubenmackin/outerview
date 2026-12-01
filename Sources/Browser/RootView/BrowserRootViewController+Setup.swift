@@ -185,11 +185,10 @@ extension BrowserRootViewController {
         }
         tabStripView.onReorderTabs = { [weak self] orderedIDs in
             guard let self else { return }
-            self.reorderTabs(orderedIDs: orderedIDs, isPrivate: self.overviewMode.isPrivate)
+            self.reorderTabs(orderedIDs: orderedIDs, inScope: self.activeScope)
         }
         tabStripView.onNewTab = { [weak self] in
-            guard let self else { return }
-            self.createNewTab(isPrivate: self.overviewMode.isPrivate)
+            self?.createNewTabInCurrentScope()
         }
         view.addSubview(tabStripView)
         NSLayoutConstraint.activate([
@@ -210,8 +209,10 @@ extension BrowserRootViewController {
             self?.closeTab(id: id, replacementIfEmpty: nil)
         }
         verticalTabBarView.onNewTab = { [weak self] in
-            guard let self else { return }
-            self.createNewTab(isPrivate: self.overviewMode.isPrivate)
+            self?.createNewTabInCurrentScope()
+        }
+        verticalTabBarView.moveToGroupMenuProvider = { [weak self] id in
+            self?.makeMoveToGroupMenu(forTabID: id)
         }
         view.addSubview(verticalTabBarView)
 
@@ -475,12 +476,7 @@ extension BrowserRootViewController {
             self?.updateStartPageContent()
         }
         bookmarksLibraryView.tabGroupsProvider = { [weak self] in
-            guard let self else { return [] }
-            let groups = self.tabStore?.fetchGroups() ?? []
-            // Zero-member groups stay hidden from the folder submenu.
-            return groups.filter { group in
-                self.tabs.contains { $0.groupId == group.id && !$0.isPrivate }
-            }
+            self?.overviewGroups() ?? []
         }
         bookmarksLibraryView.onOpenURLsInBackground = { [weak self] urls in
             self?.openURLsInBackground(urls)
@@ -940,11 +936,7 @@ extension BrowserRootViewController {
             self?.bookmarksLibraryView.reload()
         }
         startView.tabGroupsProvider = { [weak self] in
-            guard let self else { return [] }
-            let groups = self.tabStore?.fetchGroups() ?? []
-            return groups.filter { group in
-                self.tabs.contains { $0.groupId == group.id && !$0.isPrivate }
-            }
+            self?.overviewGroups() ?? []
         }
         startView.onOpenInNewTab = { [weak self] url in
             self?.openNewTab(with: url)

@@ -29,6 +29,71 @@ final class HorizontalSwitchSession {
 }
 
 extension BrowserRootViewController {
+    // MARK: - Scope & Selection Bridges
+
+    var activeScope: TabScope {
+        TabScope(
+            isPrivate: overviewMode.isPrivate,
+            groupID: overviewMode.isPrivate ? nil : overviewController.selectedGroupID
+        )
+    }
+
+    func preferredTabID(in scope: TabScope, groups: [TabGroup]? = nil) -> UUID? {
+        switch scope {
+        case .privateBrowsing:
+            if let remembered = lastSelectedPrivateTabID,
+               tabs.contains(where: { $0.id == remembered && $0.isPrivate })
+            {
+                return remembered
+            }
+            return tabs.last(where: \.isPrivate)?.id
+        case .standard:
+            if let remembered = lastSelectedUngroupedTabID,
+               tabs.contains(where: { $0.id == remembered && !$0.isPrivate && $0.groupId == nil })
+            {
+                return remembered
+            }
+            return tabs.last(where: { !$0.isPrivate && $0.groupId == nil })?.id
+        case let .group(gid):
+            let resolvedGroups = groups ?? overviewGroups()
+            if let remembered = resolvedGroups.first(where: { $0.id == gid })?.selectedTabId,
+               tabs.contains(where: { $0.id == remembered && !$0.isPrivate && $0.groupId == gid })
+            {
+                return remembered
+            }
+            return tabs.last(where: { !$0.isPrivate && $0.groupId == gid })?.id
+        }
+    }
+
+    func syncOverviewScope(to scope: TabScope, groups: [TabGroup]? = nil, animated: Bool = false) {
+        let resolvedGroups = groups ?? overviewGroups()
+        let validGroupID = scope.groupID.flatMap { gid in
+            resolvedGroups.contains(where: { $0.id == gid }) ? gid : nil
+        }
+        let targetMode: TabOverviewMode = scope.isPrivate ? .privateMode : .standard
+        overviewController.setGroups(resolvedGroups, selectedGroupID: validGroupID, animated: animated)
+        overviewController.applyMode(targetMode, notify: false)
+        setOverviewMode(targetMode)
+        updateTabStrip()
+    }
+
+    /// Rotates the private store once no private tab remains
+    /// so closed private cookies never linger in memory.
+    func resetPrivateSessionIfNeeded() {
+        guard !tabs.contains(where: \.isPrivate) else { return }
+        lastSelectedPrivateTabID = nil
+        let pool = tabPool
+        Task { [weak self] in
+            guard let self, !self.tabs.contains(where: \.isPrivate) else { return }
+            await pool.resetPrivateSessionStore()
+        }
+    }
+
+    func refreshStartPageAfterHistoryClear() {
+        updateStartPageContent()
+        resetPrivateSessionIfNeeded()
+    }
+
     // MARK: - Tabs
 
     func loadInitialTabs() {
@@ -57,22 +122,57 @@ extension BrowserRootViewController {
 
     func bootstrap(from session: (tabs: [TabRecord], selected: UUID?)) -> Bool {
         guard !session.tabs.isEmpty else { return false }
+        let groups = overviewGroups()
+        let validGroupIDs = Set(groups.map(\.id))
+        for record in session.tabs {
+            if let gid = record.groupId, !validGroupIDs.contains(gid) {
+                record.groupId = nil
+            }
+        }
         tabs = session.tabs
-        // Drop orphaned disk previews so closed tabs leave no recoverable pixels.
         TabPreviewStore.purgeOrphans(keeping: Set(tabs.map(\.id)))
         for record in tabs {
             tabPool.reserve(record)
         }
         guard let fallbackID = tabs.first?.id else { return false }
-        let selected = session.selected.flatMap { id in tabs.first { $0.id == id }?.id }
-        selectTab(id: selected ?? fallbackID)
+        lastSelectedUngroupedTabID = tabStore?.loadExtendedSession().selectedUngrouped
+            ?? tabs.last(where: { !$0.isPrivate && $0.groupId == nil })?.id
+        let selected = session.selected.flatMap { id in tabs.first { $0.id == id }?.id } ?? fallbackID
+        let initialScope: TabScope = if let selectedRecord = tabs.first(where: { $0.id == selected }) {
+            TabScope(isPrivate: false, groupID: selectedRecord.groupId)
+        } else if let stored = TabOverviewViewController.storedOverviewGroupID(defaults: selectionDefaults),
+                  validGroupIDs.contains(stored)
+        {
+            .group(stored)
+        } else {
+            .standard
+        }
+        syncOverviewScope(to: initialScope, groups: groups, animated: false)
+        selectTab(id: selected)
         return true
     }
 
-    func createNewTab(isPrivate: Bool = false) {
-        let record = TabRecord(isPrivate: isPrivate)
+    func createNewTabInCurrentScope() {
+        let scope = activeScope
+        createNewTab(isPrivate: scope.isPrivate, groupId: scope.groupID)
+    }
+
+    func createNewTab(
+        isPrivate: Bool = false,
+        groupId: UUID? = nil,
+        inheritsActiveGroup: Bool = true
+    ) {
+        let resolvedGroupID = isPrivate
+            ? nil
+            : (groupId ?? (inheritsActiveGroup ? overviewController.selectedGroupID : nil))
+        let record = TabRecord(isPrivate: isPrivate, groupId: resolvedGroupID)
         tabs.append(record)
         tabPool.create(record)
+        if isPrivate {
+            lastSelectedPrivateTabID = record.id
+        } else if resolvedGroupID == nil {
+            lastSelectedUngroupedTabID = record.id
+        }
         do {
             try tabStore?.saveSession(tabs: tabs, selected: record.id)
         } catch {
@@ -81,11 +181,7 @@ extension BrowserRootViewController {
         let commands = chromeController.handle(.browsingResumed)
         selectTab(id: record.id)
         applyCommands(commands, animated: true)
-        if isOverviewVisible {
-            overviewController.setItems(overviewItems(), selectedID: selectedTabID)
-        } else {
-            setOverviewVisible(false)
-        }
+        setOverviewVisible(false)
     }
 
     func openNewTab(with url: URL) {
@@ -100,10 +196,18 @@ extension BrowserRootViewController {
 
     /// Opens `url` on a fresh tab after the selected one.
     /// Background keeps selection; foreground selects and resumes browsing.
-    /// New tabs inherit the selected tab's privacy so private links stay private.
+    /// New tabs inherit the selected tab's privacy and group so grouped links stay grouped.
     func openInNewTab(url: URL, background: Bool = false, isPrivate: Bool? = nil) {
         let resolvedIsPrivate = isPrivate ?? resolvedScopeIsPrivate()
-        let record = TabRecord(url: url, isPrivate: resolvedIsPrivate, parentTabID: selectedTabID)
+        let sourceGroupID = resolvedIsPrivate
+            ? nil
+            : (tabs.first(where: { $0.id == selectedTabID })?.groupId ?? overviewController.selectedGroupID)
+        let record = TabRecord(
+            url: url,
+            isPrivate: resolvedIsPrivate,
+            groupId: sourceGroupID,
+            parentTabID: selectedTabID
+        )
         let insertIndex: Int =
             if let selected = selectedTabID, let index = tabs.firstIndex(where: { $0.id == selected }) {
                 index + 1
@@ -175,13 +279,17 @@ extension BrowserRootViewController {
         // Truncated to the live-page cap so folder bulk open stays bounded.
         let loadable = Array(urls.filter { URLNormalizer.isLoadable($0) }.prefix(TabPool.livePageLimit))
         guard !loadable.isEmpty else { return }
-        guard let tabStore, tabStore.fetchGroups().contains(where: { $0.id == groupId }) else {
+        guard let tabStore else {
+            logPersistenceError(TabStoreError.groupNotFound, operation: "openURLsInGroup")
+            return
+        }
+        let groups = tabStore.fetchGroups()
+        guard groups.contains(where: { $0.id == groupId }) else {
             logPersistenceError(TabStoreError.groupNotFound, operation: "openURLsInGroup")
             return
         }
         closeBookmarksLibrary()
-        setOverviewMode(.standard)
-        overviewController.setGroupFilter(groupId)
+        syncOverviewScope(to: .group(groupId), groups: groups, animated: true)
         var firstRecordID: UUID?
         var trailingRecords: [(url: URL, id: UUID)] = []
         for url in loadable {
@@ -210,7 +318,8 @@ extension BrowserRootViewController {
             logPersistenceError(error, operation: "saveSession")
         }
         if isOverviewVisible {
-            overviewController.setItems(overviewItems(), selectedID: selectedTabID)
+            refreshOverview(groups: groups, selectedGroupID: groupId, animated: true)
+            setOverviewVisible(false)
         }
         applyBrowsingResumed(animated: true)
         updateTabStrip()
@@ -313,6 +422,11 @@ extension BrowserRootViewController {
         selectedTabID = id
         if let index = tabs.firstIndex(where: { $0.id == id }) {
             tabs[index].lastActiveAt = Date()
+            if tabs[index].isPrivate {
+                lastSelectedPrivateTabID = id
+            } else if tabs[index].groupId == nil {
+                lastSelectedUngroupedTabID = id
+            }
         }
         do {
             try tabStore?.saveSession(tabs: tabs, selected: id)
