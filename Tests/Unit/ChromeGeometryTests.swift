@@ -17,6 +17,40 @@ final class ChromeGeometryTests: XCTestCase {
         XCTAssertEqual(originXFallback, 397)
     }
 
+    func testEffectiveTrailingColumnFallback() {
+        XCTAssertEqual(SideRailView.effectiveTrailingColumn(safeAreaRight: 0), 84)
+        XCTAssertEqual(SideRailView.effectiveTrailingColumn(safeAreaRight: 84), 84)
+        XCTAssertEqual(SideRailView.effectiveTrailingColumn(safeAreaRight: 21), 84)
+    }
+
+    func testOuterLandscapeBottomReserve() {
+        XCTAssertEqual(SideRailView.bottomReserve(safeAreaBottom: 34, isCameraAtBottom: false), 38)
+        XCTAssertEqual(SideRailView.bottomReserve(safeAreaBottom: 0, isCameraAtBottom: true), 88)
+        XCTAssertEqual(SideRailView.bottomReserve(safeAreaBottom: 84, isCameraAtBottom: true), 88)
+    }
+
+    func testOuterLandscapeTopReserve() {
+        XCTAssertEqual(SideRailView.topReserve(safeAreaTop: 0, reservedMaxY: 0, isCameraAtBottom: false), 186)
+        XCTAssertEqual(SideRailView.topReserve(safeAreaTop: 0, reservedMaxY: 0, isCameraAtBottom: true), 12)
+        // Portrait column keeps the occlusion floor when the camera is on top.
+        let portraitBounds = CGRect(x: 0, y: 0, width: 466, height: 678)
+        let portraitFrame = SideRailView.columnFrame(
+            bounds: portraitBounds,
+            safeAreaTop: 0,
+            reservedMaxY: 0,
+            safeAreaBottom: 34
+        )
+        XCTAssertEqual(portraitFrame, CGRect(x: 397, y: 186, width: 44, height: 454))
+    }
+
+    func testIsCameraAtBottom() {
+        let portrait = CGRect(x: 0, y: 0, width: 466, height: 678)
+        XCTAssertFalse(SideRailView.isCameraAtBottom(bounds: portrait, safeAreaTop: 0, safeAreaBottom: 34))
+        let landscape = CGRect(x: 0, y: 0, width: 678, height: 466)
+        XCTAssertTrue(SideRailView.isCameraAtBottom(bounds: landscape, safeAreaTop: 0, safeAreaBottom: 84))
+        XCTAssertFalse(SideRailView.isCameraAtBottom(bounds: landscape, safeAreaTop: 84, safeAreaBottom: 0))
+    }
+
     @MainActor
     func testRailHiddenShowsNoQuickMenuViews() {
         let rail = SideRailView(frame: CGRect(x: 0, y: 0, width: 466, height: 678))

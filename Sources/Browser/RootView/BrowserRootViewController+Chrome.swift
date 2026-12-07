@@ -1,4 +1,5 @@
 // RootView — Chrome state plus Modes 3 and 4 bottom-pill composition.
+// swiftlint:disable file_length
 
 import UIKit
 
@@ -434,6 +435,17 @@ extension BrowserRootViewController {
         }
     }
 
+    /// Trailing inset clearing the right system column in outer landscape.
+    /// Falls back to the measured column when no inset is vended.
+    nonisolated static func outerPillTrailingConstant(safeAreaRight: CGFloat) -> CGFloat {
+        -(max(safeAreaRight, SideRailView.safeColumnWidth) - safeAreaRight + 16)
+    }
+
+    /// Outer landscape pairs duoOuter with wider-than-tall bounds.
+    nonisolated static func isOuterLandscape(branchBounds: CGRect, mode: BrowserInterfaceMode) -> Bool {
+        mode == .duoOuter && branchBounds.width > branchBounds.height
+    }
+
     private func updateCompactPillGeometry(state: ChromeState) {
         pillHeightConstraint?.constant = AddressBarView.heightForState(state.pill)
         updatePillBottomOffset()
@@ -451,6 +463,13 @@ extension BrowserRootViewController {
             pillLeadingConstraint?.isActive = !isMinified
             pillTrailingConstraint?.isActive = !isMinified
         }
+        // Outer landscape slides the expanded pill clear of the rail column.
+        if interfaceMode == .duoOuter, !isMinified, view.bounds.width > view.bounds.height {
+            pillTrailingConstraint?.constant = Self.outerPillTrailingConstant(safeAreaRight: view.safeAreaInsets.right)
+        } else {
+            pillTrailingConstraint?.constant = -16
+        }
+        pillLeadingConstraint?.constant = 16
         pillCenterXConstraint?.isActive = isMinified
         pillWidthConstraint?.isActive = isMinified
         if isMinified {
