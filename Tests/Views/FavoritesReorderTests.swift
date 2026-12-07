@@ -268,4 +268,34 @@ final class FavoritesReorderTests: XCTestCase {
         let viewModel = StartPageViewModel(bookmarkStore: bookmarkStore, historyStore: historyStore)
         return StartPageView(viewModel: viewModel)
     }
+
+    @MainActor
+    func testFavoritesGridReloadUsesRootOnlyOrder() throws {
+        let database = try OuterViewDatabase(inMemory: true)
+        let store = BookmarkStore(database: database)
+        for (index, title) in ["A", "B", "C"].enumerated() {
+            let url = try XCTUnwrap(URL(string: "https://example.com/\(title.lowercased())"))
+            try store.add(
+                title: title,
+                url: url,
+                isFavorite: true,
+                folderId: nil,
+                sortOrder: index
+            )
+        }
+        let folder = try store.createFolder(title: "F", parentId: nil, isFavorite: true, sortOrder: 3)
+        for (index, title) in ["X", "Y"].enumerated() {
+            let url = try XCTUnwrap(URL(string: "https://example.com/\(title.lowercased())"))
+            try store.add(
+                title: title,
+                url: url,
+                isFavorite: true,
+                folderId: folder.id,
+                sortOrder: index
+            )
+        }
+        let grid = FavoritesGridView(bookmarkStore: store)
+        grid.reload()
+        XCTAssertEqual(grid.favorites.map(\.title), ["A", "B", "C"])
+    }
 }

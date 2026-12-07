@@ -70,7 +70,7 @@ final class FavoritesGridView: UIView {
     }
 
     func reload() {
-        favorites = bookmarkStore.fetchFavorites()
+        favorites = StartPageViewModel.sortedFavorites(bookmarkStore.fetchFavorites(rootOnly: true))
         collectionView.isHidden = favorites.isEmpty
         emptyLabel.isHidden = !favorites.isEmpty
         collectionView.reloadData()

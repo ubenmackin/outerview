@@ -203,7 +203,7 @@ extension BrowserRootViewController {
 
     func configureEditor(text: String, engine: SearchEngine) {
         let activeURL = peekActivePage()?.snapshot.url
-        let favorites = StartPageViewModel.sortedFavorites(bookmarkStore?.fetchFavorites() ?? [])
+        let favorites = StartPageViewModel.sortedFavorites(bookmarkStore?.fetchFavorites(rootOnly: true) ?? [])
         editorView.isPrivateMode = tabs.first(where: { $0.id == selectedTabID })?.isPrivate ?? false
         editorView.configure(
             text: text,
