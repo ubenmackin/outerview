@@ -214,7 +214,8 @@ extension BrowserRootViewController {
             additionalSafeAreaInsets.top = newAdditionalTop
         }
         let systemBottom = view.safeAreaInsets.bottom
-        let bottom = Self.contentBottomInset(systemBottomInset: systemBottom)
+        let chromeBottom = Self.contentBottomInset(systemBottomInset: systemBottom)
+        let bottom = Self.resolvedBottomInset(chromeBottom: chromeBottom, keyboardOverlap: keyboardOverlap)
         if let webView = peekActivePage()?.webView {
             let oldTop = webView.obscuredContentInsets.top
             let insets = UIEdgeInsets(top: newTop, left: 0, bottom: bottom, right: 0)

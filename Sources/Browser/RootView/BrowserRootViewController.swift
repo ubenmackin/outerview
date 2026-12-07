@@ -56,6 +56,20 @@ final class BrowserRootViewController: UIViewController {
             + contentBottomGap
     }
 
+    /// Keyboard height overlapping the view; feeds applyContentInsets
+    /// so the bottom inset clears the keyboard.
+    var keyboardOverlap: CGFloat = 0
+
+    /// Larger of chrome and keyboard overlap; negative overlap clamps to chrome.
+    nonisolated static func resolvedBottomInset(chromeBottom: CGFloat, keyboardOverlap: CGFloat) -> CGFloat {
+        max(chromeBottom, max(0, keyboardOverlap))
+    }
+
+    /// Visible keyboard height within bounds; disjoint rects yield zero.
+    nonisolated static func keyboardOverlapHeight(keyboardFrameInView: CGRect, bounds: CGRect) -> CGFloat {
+        max(0, bounds.intersection(keyboardFrameInView).height)
+    }
+
     /// REGULAR-COLLAPSE: collapsed bar visible, stacks/strip hidden.
     /// Pill caps min(380)/min(220); collapsed inset equals remnantHeight.
     /// additionalSafeArea top is zero; no remnant view exists.
@@ -627,6 +641,8 @@ final class BrowserRootViewController: UIViewController {
     // Tokens never escape; extensions use the has/store bridges below.
     private var contentBlockerObserver: NSObjectProtocol?
     private var portraitTabBarPositionObserver: NSObjectProtocol?
+    /// Keyboard tokens held until deinit removes them.
+    var keyboardObserverTokens: [NSObjectProtocol] = []
 
     var isBiometricAuthEnabled: Bool {
         selectionDefaults.object(forKey: SettingsViewModel.requireBiometricsDefaultsKey) as? Bool ?? true
@@ -711,6 +727,9 @@ final class BrowserRootViewController: UIViewController {
         if let observer = contentBlockerObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+        for observer in keyboardObserverTokens {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     override func viewDidLoad() {
@@ -732,6 +751,7 @@ final class BrowserRootViewController: UIViewController {
         updateDownloadProgress()
         observeHorizontalSizeClass()
         observeContentBlockerChanges()
+        observeKeyboardChanges()
         setupQuickActionHandling()
     }
 
