@@ -442,4 +442,36 @@ final class RegularHeaderTests: XCTestCase {
         XCTAssertEqual(webView.obscuredContentInsets.top, expandedTop)
         XCTAssertEqual(webView.scrollView.contentOffset.y, -expandedTop, accuracy: 0.001)
     }
+
+    /// Keyboard overlap lifts the bottom inset without moving the top.
+    func testKeyboardInsetKeepsTop() throws {
+        let fixture = try makeRegularRoot(tabCount: 2)
+        let root = fixture.root
+        let url = try XCTUnwrap(URL(string: "https://example.com"))
+        let tab1 = TabRecord(url: url, title: "Example 1", isPrivate: false)
+        let tab2 = TabRecord(url: url, title: "Example 2", isPrivate: false)
+        root.tabs = [tab1, tab2]
+        root.tabPool.create(tab1)
+        root.tabPool.create(tab2)
+        root.selectedTabID = tab1.id
+        root.displaySelectedTabForTest(id: tab1.id)
+        root.applyChromeViews(animated: false)
+        root.view.layoutIfNeeded()
+        guard let page = root.peekActivePage() else {
+            XCTFail("Missing active page")
+            return
+        }
+        let webView = page.webView
+        let expandedTop = TopBarView.barHeight + TabStripView.stripHeight
+        root.keyboardOverlap = 346
+        root.applyContentInsets()
+        XCTAssertEqual(webView.obscuredContentInsets.bottom, 346)
+        XCTAssertEqual(webView.scrollView.contentInset.bottom, 346)
+        XCTAssertEqual(webView.obscuredContentInsets.top, expandedTop)
+        root.keyboardOverlap = 0
+        root.applyContentInsets()
+        XCTAssertEqual(webView.obscuredContentInsets.bottom, 90)
+        XCTAssertEqual(webView.scrollView.contentInset.bottom, 90)
+        XCTAssertEqual(webView.obscuredContentInsets.top, expandedTop)
+    }
 }

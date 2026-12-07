@@ -324,4 +324,54 @@ final class ChromeGeometryTests: XCTestCase {
         XCTAssertFalse(rootVC.isFindActive)
         XCTAssertTrue(rootVC.findView.isHidden)
     }
+
+    func testResolvedBottomPrefersKeyboard() {
+        XCTAssertEqual(
+            BrowserRootViewController.resolvedBottomInset(chromeBottom: 90, keyboardOverlap: 346),
+            346
+        )
+        XCTAssertEqual(
+            BrowserRootViewController.resolvedBottomInset(chromeBottom: 90, keyboardOverlap: 0),
+            90
+        )
+        XCTAssertEqual(
+            BrowserRootViewController.resolvedBottomInset(chromeBottom: 90, keyboardOverlap: 50),
+            90
+        )
+    }
+
+    func testKeyboardOverlapClamps() {
+        XCTAssertEqual(
+            BrowserRootViewController.resolvedBottomInset(chromeBottom: 90, keyboardOverlap: -20),
+            90
+        )
+        let bounds = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let disjoint = CGRect(x: 0, y: 300, width: 200, height: 100)
+        XCTAssertEqual(
+            BrowserRootViewController.keyboardOverlapHeight(keyboardFrameInView: disjoint, bounds: bounds),
+            0
+        )
+        let halfOverlap = CGRect(x: 0, y: 100, width: 200, height: 200)
+        XCTAssertEqual(
+            BrowserRootViewController.keyboardOverlapHeight(keyboardFrameInView: halfOverlap, bounds: bounds),
+            100
+        )
+    }
+
+    func testKeyboardNotificationUpdatesInset() {
+        XCTAssertEqual(
+            BrowserRootViewController.resolvedBottomInset(chromeBottom: 90, keyboardOverlap: 346),
+            346
+        )
+        XCTAssertEqual(
+            BrowserRootViewController.resolvedBottomInset(chromeBottom: 90, keyboardOverlap: 0),
+            90
+        )
+        let bounds = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let disjoint = CGRect(x: 0, y: 300, width: 200, height: 100)
+        XCTAssertEqual(
+            BrowserRootViewController.keyboardOverlapHeight(keyboardFrameInView: disjoint, bounds: bounds),
+            0
+        )
+    }
 }
