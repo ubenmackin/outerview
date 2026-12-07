@@ -445,4 +445,36 @@ final class InterfaceModeTests: XCTestCase {
         XCTAssertEqual(root.chromeController.state.pill, .expanded)
         XCTAssertEqual(root.pillHeightConstraint?.constant, AddressBarView.expandedHeight)
     }
+
+    func testOuterLandscapePillTrailingConstant() {
+        // Live column when vended, measured fallback plus gap otherwise.
+        XCTAssertEqual(BrowserRootViewController.outerPillTrailingConstant(safeAreaRight: 84), -16)
+        XCTAssertEqual(BrowserRootViewController.outerPillTrailingConstant(safeAreaRight: 0), -100)
+        XCTAssertEqual(BrowserRootViewController.outerPillTrailingConstant(safeAreaRight: 21), -79)
+    }
+
+    func testOuterLandscapePillGeometryClearsRail() throws {
+        let database = try OuterViewDatabase(inMemory: true)
+        let root = BrowserRootViewController(database: database)
+        let landscape = CGRect(x: 0, y: 0, width: 678, height: 466)
+        TestWindow.attach(root, frame: landscape)
+        root.traitOverrides.horizontalSizeClass = .compact
+        root.view.frame = landscape
+        root.view.layoutIfNeeded()
+        root.applyChromePlacement(for: .compact)
+        root.applyBrowsingResumed(animated: false)
+        root.applyChromeViews(animated: false)
+        root.view.layoutIfNeeded()
+
+        // Dummy window vends zero right inset, so fallback clearance applies.
+        XCTAssertEqual(root.interfaceMode, .duoOuter)
+        XCTAssertEqual(root.chromeController.state.pill, .expanded)
+        XCTAssertEqual(root.pillTrailingConstraint?.constant, -100)
+        let columnOrigin = SideRailView.columnOriginX(
+            boundsMaxX: landscape.maxX,
+            safeAreaRight: root.view.safeAreaInsets.right
+        )
+        XCTAssertLessThan(root.pillView.frame.maxX, columnOrigin)
+        XCTAssertEqual(root.pillView.frame.maxX, landscape.maxX - 100, accuracy: 1.0)
+    }
 }

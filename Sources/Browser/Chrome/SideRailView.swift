@@ -197,11 +197,41 @@ final class SideRailView: UIView {
         safeAreaRight > 0 ? safeAreaRight : safeColumnWidth
     }
 
+    /// Landscape with a larger bottom inset means the hinge sits at the bottom,
+    /// so the camera cutout hangs off the bottom edge instead of the top.
+    nonisolated static func isCameraAtBottom(bounds: CGRect, safeAreaTop: CGFloat, safeAreaBottom: CGFloat) -> Bool {
+        bounds.width > bounds.height && safeAreaBottom > safeAreaTop
+    }
+
+    /// Trailing clearance never drops below the measured Duo column,
+    /// keeping the pill clear of the status cluster when no inset is vended.
+    nonisolated static func effectiveTrailingColumn(safeAreaRight: CGFloat) -> CGFloat {
+        max(safeAreaRight, safeColumnWidth)
+    }
+
+    /// Top reserve below the status/camera region; bottom-hinge landscape
+    /// skips the height floor since the camera sits on the bottom edge.
+    nonisolated static func topReserve(safeAreaTop: CGFloat, reservedMaxY: CGFloat, isCameraAtBottom: Bool) -> CGFloat {
+        if isCameraAtBottom {
+            return safeAreaTop + topPadding
+        }
+        return max(safeAreaTop, reservedMaxY, reservedOcclusionHeight) + topPadding
+    }
+
+    /// Bottom reserve above the home indicator; bottom-hinge landscape
+    /// keeps a full column so buttons clear the camera housing.
+    nonisolated static func bottomReserve(safeAreaBottom: CGFloat, isCameraAtBottom: Bool) -> CGFloat {
+        if isCameraAtBottom {
+            return max(safeAreaBottom, safeColumnWidth) + bottomPadding
+        }
+        return safeAreaBottom + bottomPadding
+    }
+
     /// Top of the column: below both the safe area and any camera occlusion.
     /// The outer display reports zero top safe area, so the height floor keeps
     /// chrome below the status/camera region even when no occlusion is vended.
     nonisolated static func topOffset(safeAreaTop: CGFloat, reservedMaxY: CGFloat) -> CGFloat {
-        max(safeAreaTop, reservedMaxY, reservedOcclusionHeight) + topPadding
+        topReserve(safeAreaTop: safeAreaTop, reservedMaxY: reservedMaxY, isCameraAtBottom: false)
     }
 
     /// X origin of the rail column so button centers align with the Control Center icon.
@@ -211,7 +241,13 @@ final class SideRailView: UIView {
 
     /// Y of the suffix group bottom edge.
     nonisolated static func suffixBottomY(boundsMaxY: CGFloat, safeAreaBottom: CGFloat) -> CGFloat {
-        boundsMaxY - safeAreaBottom - bottomPadding
+        suffixBottomY(boundsMaxY: boundsMaxY, safeAreaBottom: safeAreaBottom, isCameraAtBottom: false)
+    }
+
+    /// Bottom edge accounting for bottom-hinge landscape where the camera
+    /// housing needs a full column of clearance.
+    nonisolated static func suffixBottomY(boundsMaxY: CGFloat, safeAreaBottom: CGFloat, isCameraAtBottom: Bool) -> CGFloat {
+        boundsMaxY - bottomReserve(safeAreaBottom: safeAreaBottom, isCameraAtBottom: isCameraAtBottom)
     }
 
     /// Full column frame inside `bounds`, centered under the Control Center icon.
@@ -220,10 +256,11 @@ final class SideRailView: UIView {
         safeAreaTop: CGFloat,
         reservedMaxY: CGFloat,
         safeAreaBottom: CGFloat,
-        safeAreaRight: CGFloat = 0
+        safeAreaRight: CGFloat = 0,
+        isCameraAtBottom: Bool = false
     ) -> CGRect {
-        let top = topOffset(safeAreaTop: safeAreaTop, reservedMaxY: reservedMaxY)
-        let bottom = suffixBottomY(boundsMaxY: bounds.maxY, safeAreaBottom: safeAreaBottom)
+        let top = topReserve(safeAreaTop: safeAreaTop, reservedMaxY: reservedMaxY, isCameraAtBottom: isCameraAtBottom)
+        let bottom = suffixBottomY(boundsMaxY: bounds.maxY, safeAreaBottom: safeAreaBottom, isCameraAtBottom: isCameraAtBottom)
         return CGRect(
             x: columnOriginX(boundsMaxX: bounds.maxX, safeAreaRight: safeAreaRight),
             y: top,
@@ -288,13 +325,20 @@ final class SideRailView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let top = Self.topOffset(
+        let cameraAtBottom = Self.isCameraAtBottom(
+            bounds: bounds,
             safeAreaTop: safeAreaInsets.top,
-            reservedMaxY: reservedOcclusionUnion.maxY
+            safeAreaBottom: safeAreaInsets.bottom
+        )
+        let top = Self.topReserve(
+            safeAreaTop: safeAreaInsets.top,
+            reservedMaxY: reservedOcclusionUnion.maxY,
+            isCameraAtBottom: cameraAtBottom
         )
         let bottom = Self.suffixBottomY(
             boundsMaxY: bounds.maxY,
-            safeAreaBottom: safeAreaInsets.bottom
+            safeAreaBottom: safeAreaInsets.bottom,
+            isCameraAtBottom: cameraAtBottom
         )
         let originX = Self.columnOriginX(boundsMaxX: bounds.maxX, safeAreaRight: safeAreaInsets.right)
         let width = Self.columnWidth

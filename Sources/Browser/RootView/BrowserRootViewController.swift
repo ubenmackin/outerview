@@ -1,4 +1,5 @@
 // RootView — Central browser coordinator owning chrome placement and tab content.
+// swiftlint:disable file_length
 
 import os
 import SwiftUI
@@ -263,6 +264,25 @@ final class BrowserRootViewController: UIViewController {
             return false
         }
         return state.pill == .minified
+    }
+
+    /// Bottom-hinge landscape parks the camera on the bottom edge,
+    /// so the occlusion rect follows the hinge side.
+    nonisolated static func outerOcclusionRect(bounds: CGRect, safeAreaTop: CGFloat, safeAreaBottom: CGFloat) -> CGRect {
+        if SideRailView.isCameraAtBottom(bounds: bounds, safeAreaTop: safeAreaTop, safeAreaBottom: safeAreaBottom) {
+            return CGRect(
+                x: max(0, bounds.width - SideRailView.safeColumnWidth),
+                y: max(0, bounds.height - SideRailView.reservedOcclusionHeight),
+                width: SideRailView.safeColumnWidth,
+                height: SideRailView.reservedOcclusionHeight
+            )
+        }
+        return CGRect(
+            x: max(0, bounds.width - SideRailView.safeColumnWidth),
+            y: 0,
+            width: SideRailView.safeColumnWidth,
+            height: SideRailView.reservedOcclusionHeight
+        )
     }
 
     override var prefersStatusBarHidden: Bool {
@@ -789,13 +809,10 @@ final class BrowserRootViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let occlusionWidth = SideRailView.safeColumnWidth
-        let occlusionHeight = SideRailView.reservedOcclusionHeight
-        reservedOcclusionUnion = CGRect(
-            x: max(0, view.bounds.width - occlusionWidth),
-            y: 0,
-            width: occlusionWidth,
-            height: occlusionHeight
+        reservedOcclusionUnion = Self.outerOcclusionRect(
+            bounds: view.bounds,
+            safeAreaTop: view.safeAreaInsets.top,
+            safeAreaBottom: view.safeAreaInsets.bottom
         )
         railView.reservedOcclusionUnion = reservedOcclusionUnion
         if lastVerticalBarPlacement != chromePlacement {
