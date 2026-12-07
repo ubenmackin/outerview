@@ -47,6 +47,10 @@ final class StartPageViewModel {
     private let bookmarkStore: BookmarkStore
     private let historyStore: HistoryStore
 
+    var store: BookmarkStore {
+        bookmarkStore
+    }
+
     var favoriteItems: [FavoriteItem] = []
     var favorites: [Bookmark] = []
     var recents: [HistoryEntry] = []

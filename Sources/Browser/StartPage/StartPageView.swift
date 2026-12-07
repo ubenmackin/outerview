@@ -32,9 +32,8 @@ final class StartPageView: UIView {
     private let favoritesHeaderStack = UIStackView()
     private let folderBackButton = UIButton(type: .system)
     private let favoritesHeaderLabel = UILabel()
-    private let collectionView: UICollectionView
-    private let flowLayout: UICollectionViewFlowLayout
-    private var collectionHeightConstraint: NSLayoutConstraint?
+    private let favoritesGridView: FavoritesGridView
+    private var gridHeightConstraint: NSLayoutConstraint?
     private let emptyStateStack = UIStackView()
     private let importTile = DashedPromptTile()
     private let addCurrentPageTile = DashedPromptTile()
@@ -43,23 +42,48 @@ final class StartPageView: UIView {
 
     init(viewModel: StartPageViewModel) {
         self.viewModel = viewModel
-        let layout = UICollectionViewFlowLayout()
-        layout.scrollDirection = .vertical
-        layout.minimumInteritemSpacing = 12
-        layout.minimumLineSpacing = 12
-        layout.sectionInset = .zero
-        layout.itemSize = CGSize(
-            width: FavoriteTileCell.tileLength,
-            height: FavoriteTileCell.cellHeight
-        )
-        flowLayout = layout
-        collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        favoritesGridView = FavoritesGridView(bookmarkStore: viewModel.store)
         super.init(frame: .zero)
-        collectionView.dataSource = self
-        collectionView.delegate = self
-        collectionView.dragInteractionEnabled = true
-        collectionView.dragDelegate = self
-        collectionView.dropDelegate = self
+        favoritesGridView.onOpenBookmark = { [weak self] url in
+            guard let self else { return }
+            self.delegate?.startPage(self, didOpenURL: url)
+        }
+        favoritesGridView.onDeleteItem = { [weak self] id in
+            guard let self else { return }
+            if let onDeleteFavorite = self.onDeleteFavorite {
+                onDeleteFavorite(id)
+            } else {
+                do {
+                    try self.viewModel.deleteItem(id: id)
+                } catch {
+                    Logger(subsystem: "com.volcrypt.OuterView", category: "StartPage")
+                        .error("deleteFavorite failed: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+            self.reload()
+        }
+        favoritesGridView.onOpenInNewTab = { [weak self] url in
+            self?.onOpenInNewTab?(url)
+        }
+        favoritesGridView.onOpenURLsInBackground = { [weak self] urls in
+            self?.onOpenURLsInBackground?(urls)
+        }
+        favoritesGridView.onOpenURLsInTabGroup = { [weak self] urls, group in
+            self?.onOpenURLsInTabGroup?(urls, group)
+        }
+        favoritesGridView.onOpenURLsInNewTabGroup = { [weak self] urls, name in
+            self?.onOpenURLsInNewTabGroup?(urls, name)
+        }
+        favoritesGridView.onRequestEdit = { [weak self] target in
+            self?.onRequestEdit?(target)
+        }
+        favoritesGridView.tabGroupsProvider = { [weak self] in
+            self?.tabGroupsProvider?() ?? []
+        }
+        favoritesGridView.onNavigationChange = { [weak self] in
+            self?.syncFavoritesHeader()
+            self?.updateGridHeight()
+        }
         setupHierarchy()
         observeHorizontalSizeClass()
         reload()
@@ -72,24 +96,18 @@ final class StartPageView: UIView {
 
     func reload() {
         viewModel.reload()
-        if viewModel.isAtRoot {
-            folderBackButton.isHidden = true
-            favoritesHeaderLabel.text = "Favorites"
-        } else {
-            folderBackButton.isHidden = false
-            favoritesHeaderLabel.text = viewModel.currentTitle
-        }
-        let favoritesEmpty = viewModel.isFavoritesEmpty
+        favoritesGridView.reload()
+        syncFavoritesHeader()
+        let favoritesEmpty = favoritesGridView.items.isEmpty
         let recentsEmpty = viewModel.isRecentsEmpty
-        collectionView.isHidden = favoritesEmpty
-        emptyStateStack.isHidden = !favoritesEmpty || !viewModel.isAtRoot
+        favoritesGridView.isHidden = favoritesEmpty
+        emptyStateStack.isHidden = !favoritesEmpty || !favoritesGridView.isAtRoot
         addCurrentPageTile.isEnabled = viewModel.canAddCurrentPage
         addCurrentPageTile.alpha = viewModel.canAddCurrentPage ? 1 : 0.5
-        recentsHeaderLabel.isHidden = recentsEmpty || !viewModel.isAtRoot
-        recentsStack.isHidden = recentsEmpty || !viewModel.isAtRoot
+        recentsHeaderLabel.isHidden = recentsEmpty || !favoritesGridView.isAtRoot
+        recentsStack.isHidden = recentsEmpty || !favoritesGridView.isAtRoot
         rebuildRecentRows()
-        collectionView.reloadData()
-        updateCollectionHeight()
+        updateGridHeight()
         setNeedsLayout()
     }
 
@@ -97,26 +115,6 @@ final class StartPageView: UIView {
         viewModel.updateActivePage(url: url, title: title)
         addCurrentPageTile.isEnabled = viewModel.canAddCurrentPage
         addCurrentPageTile.alpha = viewModel.canAddCurrentPage ? 1 : 0.5
-    }
-
-    nonisolated static func canBeginDrag(itemCount: Int, index: Int) -> Bool {
-        FavoritesGridView.canBeginDrag(itemCount: itemCount, index: index)
-    }
-
-    nonisolated static func reorderedIDs(
-        currentIDs: [UUID],
-        draggedIDs: [UUID],
-        destinationIndex: Int
-    ) -> [UUID] {
-        FavoritesGridView.reorderedIDs(
-            currentIDs: currentIDs,
-            draggedIDs: draggedIDs,
-            destinationIndex: destinationIndex
-        )
-    }
-
-    func applyOrderedFavorites(_ ordered: [UUID]) -> Bool {
-        viewModel.applyOrderedFavorites(ordered)
     }
 
     /// Extra bottom room, beyond the safe area, so the last row scrolls
@@ -139,8 +137,7 @@ final class StartPageView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        updateFlowItemSize()
-        updateCollectionHeight()
+        updateGridHeight()
     }
 
     // MARK: - Private
@@ -149,8 +146,7 @@ final class StartPageView: UIView {
         // Grid density follows size class; bounds-driven sizing stays in layoutSubviews.
         _ = registerForTraitChanges([UITraitHorizontalSizeClass.self]) { @MainActor (owner: StartPageView, previous: UITraitCollection) in
             if previous.horizontalSizeClass != owner.traitCollection.horizontalSizeClass {
-                owner.updateFlowItemSize()
-                owner.updateCollectionHeight()
+                owner.updateGridHeight()
             }
         }
     }
@@ -203,8 +199,7 @@ final class StartPageView: UIView {
         folderBackButton.accessibilityLabel = "Back to Favorites"
         folderBackButton.isHidden = true
         folderBackButton.addAction(UIAction { [weak self] _ in
-            self?.viewModel.popFolder()
-            self?.reload()
+            self?.favoritesGridView.popFolder()
         }, for: .touchUpInside)
         favoritesHeaderStack.addArrangedSubview(folderBackButton)
 
@@ -216,15 +211,12 @@ final class StartPageView: UIView {
 
         contentStack.addArrangedSubview(favoritesHeaderStack)
 
-        collectionView.backgroundColor = .clear
-        collectionView.isScrollEnabled = false
-        collectionView.translatesAutoresizingMaskIntoConstraints = false
-        collectionView.accessibilityIdentifier = "StartPage.FavoritesGrid"
-        collectionView.register(FavoriteTileCell.self, forCellWithReuseIdentifier: FavoriteTileCell.reuseIdentifier)
-        contentStack.addArrangedSubview(collectionView)
-        let collectionHeight = collectionView.heightAnchor.constraint(equalToConstant: 0)
-        collectionHeight.isActive = true
-        collectionHeightConstraint = collectionHeight
+        favoritesGridView.translatesAutoresizingMaskIntoConstraints = false
+        favoritesGridView.accessibilityIdentifier = "StartPage.FavoritesGrid"
+        contentStack.addArrangedSubview(favoritesGridView)
+        let gridHeight = favoritesGridView.heightAnchor.constraint(equalToConstant: 0)
+        gridHeight.isActive = true
+        gridHeightConstraint = gridHeight
 
         emptyStateStack.axis = .horizontal
         emptyStateStack.spacing = 12
@@ -267,6 +259,16 @@ final class StartPageView: UIView {
         contentStack.addArrangedSubview(recentsStack)
     }
 
+    private func syncFavoritesHeader() {
+        if favoritesGridView.isAtRoot {
+            folderBackButton.isHidden = true
+            favoritesHeaderLabel.text = "Favorites"
+        } else {
+            folderBackButton.isHidden = false
+            favoritesHeaderLabel.text = favoritesGridView.currentTitle
+        }
+    }
+
     private func contentWidthForColumns() -> CGFloat {
         let scrollWidth = scrollView.bounds.width
         if scrollWidth > 0 {
@@ -278,33 +280,16 @@ final class StartPageView: UIView {
         return max(bounds.width - 32, 1)
     }
 
-    private func itemSize(forContentWidth width: CGFloat) -> CGSize {
+    private func updateGridHeight() {
+        let count = favoritesGridView.items.count
+        guard !favoritesGridView.isHidden, count > 0 else { return }
         let columns = StartPageViewModel.columnCount(for: traitCollection)
-        let totalSpacing = CGFloat(max(columns - 1, 0)) * flowLayout.minimumInteritemSpacing
-        let itemWidth = floor((width - totalSpacing) / CGFloat(columns))
-        // Icon stays fixed; the title block stretches with the column.
-        let itemHeight = itemWidth + (FavoriteTileCell.cellHeight - FavoriteTileCell.tileLength)
-        return CGSize(width: max(itemWidth, 1), height: max(itemHeight, 1))
-    }
-
-    private func updateFlowItemSize() {
-        let size = itemSize(forContentWidth: contentWidthForColumns())
-        if flowLayout.itemSize != size {
-            flowLayout.itemSize = size
-            flowLayout.invalidateLayout()
-        }
-    }
-
-    private func updateCollectionHeight() {
-        let count = viewModel.favoriteItems.count
-        guard !collectionView.isHidden, count > 0 else { return }
-        updateFlowItemSize()
-        let columns = StartPageViewModel.columnCount(for: traitCollection)
+        let gridWidth = contentWidthForColumns()
+        let size = FavoritesGridView.itemSize(forContentWidth: max(gridWidth - 32, 1), columns: columns)
         let rows = (count + columns - 1) / columns
-        let itemHeight = flowLayout.itemSize.height
-        let total = CGFloat(rows) * itemHeight + CGFloat(max(rows - 1, 0)) * flowLayout.minimumLineSpacing
-        if collectionHeightConstraint?.constant != total {
-            collectionHeightConstraint?.constant = total
+        let total = CGFloat(rows) * size.height + CGFloat(max(rows - 1, 0)) * 16 + 32
+        if gridHeightConstraint?.constant != total {
+            gridHeightConstraint?.constant = total
         }
     }
 
@@ -368,209 +353,6 @@ final class StartPageView: UIView {
 
             recentsStack.addArrangedSubview(button)
         }
-    }
-}
-
-// MARK: - UICollectionViewDataSource, UICollectionViewDelegate
-
-extension StartPageView: UICollectionViewDataSource, UICollectionViewDelegate {
-    func collectionView(_: UICollectionView, numberOfItemsInSection _: Int) -> Int {
-        viewModel.favoriteItems.count
-    }
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        cellForItemAt indexPath: IndexPath
-    ) -> UICollectionViewCell {
-        guard let cell = collectionView.dequeueReusableCell(
-            withReuseIdentifier: FavoriteTileCell.reuseIdentifier,
-            for: indexPath
-        ) as? FavoriteTileCell
-        else {
-            return UICollectionViewCell()
-        }
-        let item = viewModel.favoriteItems[indexPath.item]
-        switch item {
-        case let .bookmark(bookmark):
-            cell.onCopyURL = {
-                UIPasteboard.general.url = bookmark.url
-            }
-            cell.onDelete = { [weak self] in
-                self?.onDeleteFavorite?(bookmark.id)
-            }
-            cell.configure(with: bookmark)
-        case let .folder(folder):
-            cell.onCopyURL = nil
-            cell.onDelete = { [weak self] in
-                self?.onDeleteFavorite?(folder.id)
-            }
-            let previews = viewModel.previewBookmarks(for: folder)
-            cell.configure(with: folder, previewBookmarks: previews)
-        }
-        return cell
-    }
-
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        collectionView.deselectItem(at: indexPath, animated: true)
-        let item = viewModel.favoriteItems[indexPath.item]
-        switch item {
-        case let .bookmark(bookmark):
-            delegate?.startPage(self, didOpenURL: bookmark.url)
-        case let .folder(folder):
-            viewModel.openFolder(folder)
-            reload()
-        }
-    }
-
-    func collectionView(
-        _: UICollectionView,
-        contextMenuConfigurationForItemAt indexPath: IndexPath,
-        point _: CGPoint
-    ) -> UIContextMenuConfiguration? {
-        guard indexPath.item < viewModel.favoriteItems.count else { return nil }
-        let item = viewModel.favoriteItems[indexPath.item]
-        switch item {
-        case let .bookmark(bookmark):
-            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-                let copyAction = UIAction(title: "Copy Link", image: UIImage(systemName: "doc.on.doc")) { _ in
-                    UIPasteboard.general.url = bookmark.url
-                }
-                let deleteAction = UIAction(
-                    title: "Remove from Favorites",
-                    image: UIImage(systemName: "star.slash"),
-                    attributes: .destructive
-                ) { _ in
-                    self?.onDeleteFavorite?(bookmark.id)
-                }
-                return UIMenu(children: [copyAction, deleteAction])
-            }
-        case let .folder(folder):
-            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-                self?.folderContextMenu(for: folder)
-            }
-        }
-    }
-
-    func folderContextMenu(for folder: BookmarkFolder) -> UIMenu? {
-        let urls = viewModel.loadableURLs(in: folder)
-        let actions = BookmarkFolderContextActions(
-            onOpenInNewTab: { [weak self] url in
-                self?.onOpenInNewTab?(url)
-            },
-            onOpenURLsInBackground: { [weak self] urls in
-                self?.onOpenURLsInBackground?(urls)
-            },
-            onOpenURLsInTabGroup: { [weak self] urls, group in
-                self?.onOpenURLsInTabGroup?(urls, group)
-            },
-            onOpenURLsInNewTabGroup: { [weak self] urls, name in
-                self?.onOpenURLsInNewTabGroup?(urls, name)
-            },
-            onRequestEdit: { [weak self] folder in
-                self?.onRequestEdit?(.editFolder(folder))
-            },
-            onDelete: { [weak self] folder in
-                if let onDeleteFavorite = self?.onDeleteFavorite {
-                    onDeleteFavorite(folder.id)
-                } else {
-                    do {
-                        try self?.viewModel.deleteItem(id: folder.id)
-                        self?.reload()
-                    } catch {
-                        Logger(subsystem: "com.volcrypt.OuterView", category: "StartPage")
-                            .error("deleteFolder failed: \(error.localizedDescription, privacy: .public)")
-                    }
-                }
-            },
-            presentNewTabGroupPrompt: { [weak self] defaultTitle, onSave in
-                BookmarkFolderContextMenu.presentNewTabGroupAlert(
-                    from: self?.window,
-                    defaultTitle: defaultTitle,
-                    onSave: onSave
-                )
-            }
-        )
-        return BookmarkFolderContextMenu.build(
-            for: folder,
-            urls: urls,
-            tabGroups: tabGroupsProvider?() ?? [],
-            actions: actions
-        )
-    }
-}
-
-// MARK: - UICollectionViewDragDelegate, UICollectionViewDropDelegate
-
-extension StartPageView: UICollectionViewDragDelegate, UICollectionViewDropDelegate {
-    func collectionView(
-        _: UICollectionView,
-        itemsForBeginning _: UIDragSession,
-        at indexPath: IndexPath
-    ) -> [UIDragItem] {
-        guard Self.canBeginDrag(itemCount: viewModel.favoriteItems.count, index: indexPath.item) else { return [] }
-        let dragItem = UIDragItem(itemProvider: NSItemProvider())
-        dragItem.localObject = viewModel.favoriteItems[indexPath.item].id
-        return [dragItem]
-    }
-
-    func collectionView(
-        _: UICollectionView,
-        dropSessionDidUpdate session: UIDropSession,
-        withDestinationIndexPath _: IndexPath?
-    ) -> UICollectionViewDropProposal {
-        guard session.localDragSession != nil else {
-            return UICollectionViewDropProposal(operation: .forbidden)
-        }
-        return UICollectionViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
-    }
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        performDropWith coordinator: UICollectionViewDropCoordinator
-    ) {
-        guard coordinator.proposal.operation == .move else { return }
-        let localItems = coordinator.items.filter { $0.dragItem.localObject is UUID }
-        guard !localItems.isEmpty else { return }
-        let currentIDs = viewModel.favoriteItems.map(\.id)
-        guard !currentIDs.isEmpty else { return }
-        let draggedIDs = localItems.compactMap { $0.dragItem.localObject as? UUID }
-        guard !draggedIDs.isEmpty else { return }
-        // Nil destination means past the trailing edge.
-        let rawDestination = coordinator.destinationIndexPath?.item ?? currentIDs.count
-        let ordered = Self.reorderedIDs(
-            currentIDs: currentIDs,
-            draggedIDs: draggedIDs,
-            destinationIndex: rawDestination
-        )
-        guard ordered != currentIDs, localItems.count == 1, let item = localItems.first else {
-            for item in localItems {
-                if let source = item.sourceIndexPath {
-                    coordinator.drop(item.dragItem, toItemAt: source)
-                }
-            }
-            return
-        }
-        guard let sourceIndexPath = item.sourceIndexPath else {
-            reload()
-            return
-        }
-        let targetItem = min(max(rawDestination, 0), ordered.count - 1)
-        let targetIndexPath = IndexPath(item: targetItem, section: 0)
-        collectionView.performBatchUpdates({
-            _ = applyOrderedFavorites(ordered)
-            collectionView.deleteItems(at: [sourceIndexPath])
-            collectionView.insertItems(at: [targetIndexPath])
-        }, completion: { [weak self] _ in
-            guard let self else { return }
-            do {
-                try self.viewModel.persistReorderedFavorites(ordered)
-            } catch {
-                Logger(subsystem: "com.volcrypt.OuterView", category: "Persistence")
-                    .error("reorderFavorites failed: \(error.localizedDescription, privacy: .public)")
-                self.reload()
-            }
-        })
-        coordinator.drop(item.dragItem, toItemAt: targetIndexPath)
     }
 }
 

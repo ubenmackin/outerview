@@ -34,6 +34,18 @@ final class AddressEditorView: UIView, ChromePlacementDriven {
     var onSubmit: (@MainActor (String) -> Void)?
     var onTextChanged: (@MainActor (String) -> Void)?
     var onDone: (@MainActor () -> Void)?
+    var onDeleteFavorite: (@MainActor (UUID) -> Void)?
+    var onDidMutateFavorites: (@MainActor () -> Void)?
+    var onOpenInNewTab: (@MainActor (URL) -> Void)?
+    var onOpenURLsInBackground: (@MainActor ([URL]) -> Void)?
+    var onOpenURLsInTabGroup: (@MainActor ([URL], TabGroup) -> Void)?
+    var onOpenURLsInNewTabGroup: (@MainActor ([URL], String) -> Void)?
+    var onRequestEdit: (@MainActor (BookmarkEditorTarget) -> Void)?
+    var tabGroupsProvider: (@MainActor () -> [TabGroup])? {
+        didSet {
+            favoritesGridView?.tabGroupsProvider = tabGroupsProvider
+        }
+    }
 
     var isNonDuoPhone: Bool = false {
         didSet {
@@ -55,9 +67,10 @@ final class AddressEditorView: UIView, ChromePlacementDriven {
 
     private(set) var suggestions: [Suggestion] = []
     private(set) var suggestionSections: [SuggestionSection] = []
-    private(set) var favorites: [Bookmark] = []
     private var activePageURL: URL?
     private(set) var searchEngine: SearchEngine = .google
+    private var bookmarkStore: BookmarkStore?
+    private(set) var favoritesGridView: FavoritesGridView?
 
     // MARK: - Compact Hierarchy
 
@@ -84,10 +97,9 @@ final class AddressEditorView: UIView, ChromePlacementDriven {
     let regularHeaderDivider = UIView()
     let regularBodyContainer = UIView()
     let regularFavoritesContainer = UIView()
+    let favoritesHeaderStack = UIStackView()
+    let favoritesBackButton = UIButton(type: .system)
     let favoritesHeaderLabel = UILabel()
-    let favoritesCollectionView: UICollectionView
-    let favoritesFlowLayout = UICollectionViewFlowLayout()
-    let favoritesEmptyLabel = UILabel()
 
     var compactConstraints: [NSLayoutConstraint] = []
     var regularConstraints: [NSLayoutConstraint] = []
@@ -122,23 +134,11 @@ final class AddressEditorView: UIView, ChromePlacementDriven {
     private var isApplyingInline: Bool = false
 
     override init(frame: CGRect) {
-        favoritesFlowLayout.scrollDirection = .vertical
-        favoritesFlowLayout.minimumInteritemSpacing = 16
-        favoritesFlowLayout.minimumLineSpacing = 16
-        favoritesFlowLayout.sectionInset = UIEdgeInsets(top: 12, left: 24, bottom: 20, right: 24)
-        favoritesFlowLayout.itemSize = CGSize(width: FavoriteTileCell.tileLength, height: FavoriteTileCell.cellHeight)
-        favoritesCollectionView = UICollectionView(frame: .zero, collectionViewLayout: favoritesFlowLayout)
         super.init(frame: frame)
         setup()
     }
 
     required init?(coder: NSCoder) {
-        favoritesFlowLayout.scrollDirection = .vertical
-        favoritesFlowLayout.minimumInteritemSpacing = 16
-        favoritesFlowLayout.minimumLineSpacing = 16
-        favoritesFlowLayout.sectionInset = UIEdgeInsets(top: 12, left: 24, bottom: 20, right: 24)
-        favoritesFlowLayout.itemSize = CGSize(width: FavoriteTileCell.tileLength, height: FavoriteTileCell.cellHeight)
-        favoritesCollectionView = UICollectionView(frame: .zero, collectionViewLayout: favoritesFlowLayout)
         super.init(coder: coder)
         setup()
     }
@@ -221,8 +221,112 @@ final class AddressEditorView: UIView, ChromePlacementDriven {
     }
 
     func reloadContent() {
-        favoritesCollectionView.reloadData()
+        reloadFavorites()
         updateRegularLeadingIcon()
+        updateVisibleContent()
+    }
+
+    func bindFavoritesStore(_ store: BookmarkStore?) {
+        let previous = bookmarkStore
+        bookmarkStore = store
+        guard let store else {
+            favoritesGridView?.removeFromSuperview()
+            favoritesGridView = nil
+            syncFavoritesHeader()
+            updateVisibleContent()
+            return
+        }
+        if let previous, previous === store, let existing = favoritesGridView, existing.superview != nil {
+            existing.reload()
+            syncFavoritesHeader()
+            updateVisibleContent()
+            return
+        }
+        favoritesGridView?.removeFromSuperview()
+        favoritesGridView = nil
+        let grid = FavoritesGridView(bookmarkStore: store)
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        grid.tabGroupsProvider = tabGroupsProvider
+        grid.onOpenBookmark = { [weak self] url in
+            self?.onSelectFavorite?(url)
+        }
+        grid.onDeleteItem = { [weak self] id in
+            self?.deleteFavoriteItem(id)
+        }
+        grid.onOpenInNewTab = { [weak self] url in
+            self?.onOpenInNewTab?(url)
+        }
+        grid.onOpenURLsInBackground = { [weak self] urls in
+            self?.onOpenURLsInBackground?(urls)
+        }
+        grid.onOpenURLsInTabGroup = { [weak self] urls, group in
+            self?.onOpenURLsInTabGroup?(urls, group)
+        }
+        grid.onOpenURLsInNewTabGroup = { [weak self] urls, name in
+            self?.onOpenURLsInNewTabGroup?(urls, name)
+        }
+        grid.onRequestEdit = { [weak self] target in
+            self?.onRequestEdit?(target)
+        }
+        grid.onNavigationChange = { [weak self] in
+            self?.syncFavoritesHeader()
+            self?.updateVisibleContent()
+        }
+        regularFavoritesContainer.addSubview(grid)
+        NSLayoutConstraint.activate([
+            grid.leadingAnchor.constraint(equalTo: regularFavoritesContainer.leadingAnchor),
+            grid.trailingAnchor.constraint(equalTo: regularFavoritesContainer.trailingAnchor),
+            grid.topAnchor.constraint(equalTo: favoritesHeaderStack.bottomAnchor, constant: 4),
+            grid.bottomAnchor.constraint(equalTo: regularFavoritesContainer.bottomAnchor)
+        ])
+        favoritesGridView = grid
+        syncFavoritesHeader()
+        updateVisibleContent()
+    }
+
+    func reloadFavorites() {
+        favoritesGridView?.reload()
+        syncFavoritesHeader()
+        updateVisibleContent()
+    }
+
+    func resetFavoritesToRoot() {
+        favoritesGridView?.resetToRoot()
+        syncFavoritesHeader()
+        updateVisibleContent()
+    }
+
+    private func deleteFavoriteItem(_ id: UUID) {
+        if let onDeleteFavorite {
+            onDeleteFavorite(id)
+            reloadFavorites()
+            onDidMutateFavorites?()
+            return
+        }
+        guard let bookmarkStore else { return }
+        do {
+            if bookmarkStore.fetchFolder(id: id) != nil {
+                try bookmarkStore.deleteFolder(id: id)
+            } else {
+                try bookmarkStore.delete(id: id)
+            }
+        } catch {
+            return
+        }
+        reloadFavorites()
+        onDidMutateFavorites?()
+    }
+
+    func syncFavoritesHeader() {
+        let title = favoritesGridView?.currentTitle ?? "Favorites"
+        favoritesHeaderLabel.text = title
+        let atRoot = favoritesGridView?.isAtRoot ?? true
+        favoritesBackButton.isHidden = atRoot
+    }
+
+    @objc func handleFavoritesBack() {
+        favoritesGridView?.popFolder()
+        syncFavoritesHeader()
         updateVisibleContent()
     }
 
@@ -230,26 +334,18 @@ final class AddressEditorView: UIView, ChromePlacementDriven {
         text: String?,
         suggestions: [Suggestion],
         engine: SearchEngine,
-        activeURL: URL? = nil,
-        favorites: [Bookmark] = []
+        activeURL: URL? = nil
     ) {
         searchEngine = engine
         activePageURL = activeURL
-        self.favorites = favorites
         initialLoadedText = text ?? ""
         textField.text = text
         isTypingMode = false
         clearInlineCompletionState()
         clearInputError()
-        favoritesCollectionView.reloadData()
+        reloadFavorites()
         updateRegularLeadingIcon()
         setSuggestions(suggestions)
-        updateVisibleContent()
-    }
-
-    func setFavorites(_ favorites: [Bookmark]) {
-        self.favorites = favorites
-        favoritesCollectionView.reloadData()
         updateVisibleContent()
     }
 
@@ -546,10 +642,9 @@ final class AddressEditorView: UIView, ChromePlacementDriven {
         }
 
         if chromePlacement == .regular {
+            syncFavoritesHeader()
             suggestionsTableView.isHidden = !shouldShowSuggestions
             regularFavoritesContainer.isHidden = shouldShowSuggestions
-            favoritesCollectionView.isHidden = favorites.isEmpty
-            favoritesEmptyLabel.isHidden = !favorites.isEmpty
             regularHeaderDivider.isHidden = !(shouldShowSuggestions || !regularErrorLabel.isHidden)
             contentAreaContainer.backgroundColor = .clear
             backgroundColor = .clear

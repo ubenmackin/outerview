@@ -52,6 +52,7 @@ extension BrowserRootViewController {
         editorView.onDone = { [weak self] in self?.dismissStartPageOrEditing() }
         let engine = currentSearchEngine()
         configureEditor(text: editorInitialText(), engine: engine)
+        editorView.resetFavoritesToRoot()
         if placement == .compact, selectedTabID != nil, peekActivePage()?.snapshot.url != nil {
             showStartPageForActiveTab()
         }
@@ -203,15 +204,15 @@ extension BrowserRootViewController {
 
     func configureEditor(text: String, engine: SearchEngine) {
         let activeURL = peekActivePage()?.snapshot.url
-        let favorites = StartPageViewModel.sortedFavorites(bookmarkStore?.fetchFavorites(rootOnly: true) ?? [])
         editorView.isPrivateMode = tabs.first(where: { $0.id == selectedTabID })?.isPrivate ?? false
         editorView.configure(
             text: text,
             suggestions: [],
             engine: engine,
-            activeURL: activeURL,
-            favorites: favorites
+            activeURL: activeURL
         )
+        editorView.reloadFavorites()
+        editorView.resetFavoritesToRoot()
     }
 
     func editorFieldText() -> String {

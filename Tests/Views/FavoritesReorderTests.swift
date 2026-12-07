@@ -99,7 +99,7 @@ final class FavoritesReorderTests: XCTestCase {
             )
         }
         let grid = FavoritesGridView(bookmarkStore: store)
-        let initialIDs = grid.favorites.map(\.id)
+        let initialIDs = grid.items.map(\.id)
         XCTAssertEqual(initialIDs.count, 3)
         let ordered = FavoritesGridView.reorderedIDs(
             currentIDs: initialIDs,
@@ -107,7 +107,7 @@ final class FavoritesReorderTests: XCTestCase {
             destinationIndex: 2
         )
         XCTAssertTrue(grid.applyOrderedFavorites(ordered))
-        XCTAssertEqual(grid.favorites.map(\.id), ordered)
+        XCTAssertEqual(grid.items.map(\.id), ordered)
     }
 
     @MainActor
@@ -124,12 +124,12 @@ final class FavoritesReorderTests: XCTestCase {
             )
         }
         let grid = FavoritesGridView(bookmarkStore: store)
-        let initialIDs = grid.favorites.map(\.id)
+        let initialIDs = grid.items.map(\.id)
         XCTAssertEqual(initialIDs.count, 3)
         var bad = initialIDs
         bad[1] = UUID()
         XCTAssertFalse(grid.applyOrderedFavorites(bad))
-        XCTAssertEqual(grid.favorites.map(\.id), initialIDs)
+        XCTAssertEqual(grid.items.map(\.id), initialIDs)
     }
 
     @MainActor
@@ -162,63 +162,87 @@ final class FavoritesReorderTests: XCTestCase {
     @MainActor
     func testStartPageHostOwnsPressDragReorder() throws {
         let startView = try makeStartPageView()
-        XCTAssertTrue((startView as Any) is UICollectionViewDragDelegate)
-        XCTAssertTrue((startView as Any) is UICollectionViewDropDelegate)
+        XCTAssertFalse((startView as Any) is UICollectionViewDragDelegate)
+        XCTAssertFalse((startView as Any) is UICollectionViewDropDelegate)
+        let database = try OuterViewDatabase(inMemory: true)
+        let store = BookmarkStore(database: database)
+        let grid = FavoritesGridView(bookmarkStore: store)
+        XCTAssertTrue((grid as Any) is UICollectionViewDragDelegate)
+        XCTAssertTrue((grid as Any) is UICollectionViewDropDelegate)
     }
 
     @MainActor
     func testStartPageCanBeginDragBounds() {
-        XCTAssertTrue(StartPageView.canBeginDrag(itemCount: 3, index: 0))
-        XCTAssertTrue(StartPageView.canBeginDrag(itemCount: 3, index: 2))
-        XCTAssertFalse(StartPageView.canBeginDrag(itemCount: 3, index: 3))
-        XCTAssertFalse(StartPageView.canBeginDrag(itemCount: 3, index: -1))
-        XCTAssertFalse(StartPageView.canBeginDrag(itemCount: 0, index: 0))
+        XCTAssertTrue(FavoritesGridView.canBeginDrag(itemCount: 3, index: 0))
+        XCTAssertTrue(FavoritesGridView.canBeginDrag(itemCount: 3, index: 2))
+        XCTAssertFalse(FavoritesGridView.canBeginDrag(itemCount: 3, index: 3))
+        XCTAssertFalse(FavoritesGridView.canBeginDrag(itemCount: 3, index: -1))
+        XCTAssertFalse(FavoritesGridView.canBeginDrag(itemCount: 0, index: 0))
     }
 
     @MainActor
     func testStartPageReorderedIDsMatchesGrid() {
         let ids = makeIDs(4)
         XCTAssertEqual(
-            StartPageView.reorderedIDs(currentIDs: ids, draggedIDs: [ids[0]], destinationIndex: 2),
-            FavoritesGridView.reorderedIDs(currentIDs: ids, draggedIDs: [ids[0]], destinationIndex: 2)
+            FavoritesGridView.reorderedIDs(currentIDs: ids, draggedIDs: [ids[0]], destinationIndex: 2),
+            [ids[1], ids[2], ids[0], ids[3]]
         )
         XCTAssertEqual(
-            StartPageView.reorderedIDs(currentIDs: ids, draggedIDs: [ids[3]], destinationIndex: 0),
+            FavoritesGridView.reorderedIDs(currentIDs: ids, draggedIDs: [ids[3]], destinationIndex: 0),
             [ids[3], ids[0], ids[1], ids[2]]
         )
         XCTAssertEqual(
-            StartPageView.reorderedIDs(currentIDs: ids, draggedIDs: [ids[0]], destinationIndex: 99),
+            FavoritesGridView.reorderedIDs(currentIDs: ids, draggedIDs: [ids[0]], destinationIndex: 99),
             [ids[1], ids[2], ids[3], ids[0]]
         )
         XCTAssertEqual(
-            StartPageView.reorderedIDs(currentIDs: ids, draggedIDs: [UUID()], destinationIndex: 0),
+            FavoritesGridView.reorderedIDs(currentIDs: ids, draggedIDs: [UUID()], destinationIndex: 0),
             ids
         )
     }
 
     @MainActor
     func testStartPageApplyOrderedFavoritesMapping() throws {
-        let startView = try makeStartPageView(titles: ["A", "B", "C"])
-        let initialIDs = startView.viewModel.favorites.map(\.id)
-        XCTAssertEqual(initialIDs.count, 3)
-        let ordered = StartPageView.reorderedIDs(
+        let database = try OuterViewDatabase(inMemory: true)
+        let store = BookmarkStore(database: database)
+        let urlA = try XCTUnwrap(URL(string: "https://example.com/a"))
+        try store.add(title: "A", url: urlA, isFavorite: true, folderId: nil, sortOrder: 0)
+        let folder = try store.createFolder(title: "F", parentId: nil, isFavorite: true, sortOrder: 1)
+        let urlB = try XCTUnwrap(URL(string: "https://example.com/b"))
+        try store.add(title: "B", url: urlB, isFavorite: true, folderId: nil, sortOrder: 2)
+        let grid = FavoritesGridView(bookmarkStore: store)
+        let typedItems: [FavoriteItem] = grid.items
+        XCTAssertEqual(typedItems.map(\.id).count, 3)
+        XCTAssertEqual(typedItems.map(\.title), ["A", "F", "B"])
+        let initialIDs = typedItems.map(\.id)
+        let ordered = FavoritesGridView.reorderedIDs(
             currentIDs: initialIDs,
             draggedIDs: [initialIDs[0]],
             destinationIndex: 2
         )
-        XCTAssertTrue(startView.applyOrderedFavorites(ordered))
-        XCTAssertEqual(startView.viewModel.favorites.map(\.id), ordered)
+        XCTAssertTrue(grid.applyOrderedFavorites(ordered))
+        XCTAssertEqual(grid.items.map(\.id), ordered)
+        let folderID = folder.id
+        XCTAssertTrue(ordered.contains(folderID))
     }
 
     @MainActor
     func testStartPageApplyOrderedFavoritesMissingIDReturnsFalse() throws {
-        let startView = try makeStartPageView(titles: ["A", "B", "C"])
-        let initialIDs = startView.viewModel.favorites.map(\.id)
+        let database = try OuterViewDatabase(inMemory: true)
+        let store = BookmarkStore(database: database)
+        let urlA = try XCTUnwrap(URL(string: "https://example.com/a"))
+        try store.add(title: "A", url: urlA, isFavorite: true, folderId: nil, sortOrder: 0)
+        _ = try store.createFolder(title: "F", parentId: nil, isFavorite: true, sortOrder: 1)
+        let urlB = try XCTUnwrap(URL(string: "https://example.com/b"))
+        try store.add(title: "B", url: urlB, isFavorite: true, folderId: nil, sortOrder: 2)
+        let grid = FavoritesGridView(bookmarkStore: store)
+        let typedItems: [FavoriteItem] = grid.items
+        let initialIDs = typedItems.map(\.id)
         XCTAssertEqual(initialIDs.count, 3)
         var bad = initialIDs
         bad[1] = UUID()
-        XCTAssertFalse(startView.applyOrderedFavorites(bad))
-        XCTAssertEqual(startView.viewModel.favorites.map(\.id), initialIDs)
+        XCTAssertFalse(grid.applyOrderedFavorites(bad))
+        XCTAssertEqual(grid.items.map(\.id), initialIDs)
     }
 
     @MainActor
@@ -226,29 +250,27 @@ final class FavoritesReorderTests: XCTestCase {
         let database = try OuterViewDatabase(inMemory: true)
         let bookmarkStore = BookmarkStore(database: database)
         let historyStore = HistoryStore(database: database)
-        for (index, title) in ["A", "B", "C"].enumerated() {
-            let url = try XCTUnwrap(URL(string: "https://example.com/\(title.lowercased())"))
-            try bookmarkStore.add(
-                title: title,
-                url: url,
-                isFavorite: true,
-                addedDate: Date(timeIntervalSince1970: TimeInterval(index))
-            )
-        }
-        let viewModel = StartPageViewModel(bookmarkStore: bookmarkStore, historyStore: historyStore)
-        let initialIDs = viewModel.favorites.map(\.id)
+        let urlA = try XCTUnwrap(URL(string: "https://example.com/a"))
+        try bookmarkStore.add(title: "A", url: urlA, isFavorite: true, folderId: nil, sortOrder: 0)
+        _ = try bookmarkStore.createFolder(title: "F", parentId: nil, isFavorite: true, sortOrder: 1)
+        let urlB = try XCTUnwrap(URL(string: "https://example.com/b"))
+        try bookmarkStore.add(title: "B", url: urlB, isFavorite: true, folderId: nil, sortOrder: 2)
+        let grid = FavoritesGridView(bookmarkStore: bookmarkStore)
+        let typedItems: [FavoriteItem] = grid.items
+        let initialIDs = typedItems.map(\.id)
         XCTAssertEqual(initialIDs.count, 3)
-        let ordered = StartPageView.reorderedIDs(
+        let ordered = FavoritesGridView.reorderedIDs(
             currentIDs: initialIDs,
             draggedIDs: [initialIDs[0]],
             destinationIndex: 2
         )
         XCTAssertEqual(ordered, [initialIDs[1], initialIDs[2], initialIDs[0]])
-        XCTAssertTrue(viewModel.applyOrderedFavorites(ordered))
-        try viewModel.persistReorderedFavorites(ordered)
-        XCTAssertEqual(bookmarkStore.fetchFavorites().map(\.id), ordered)
-        viewModel.reload()
-        XCTAssertEqual(viewModel.favorites.map(\.id), ordered)
+        XCTAssertTrue(grid.applyOrderedFavorites(ordered))
+        try bookmarkStore.reorderItems(ordered)
+        grid.reload()
+        XCTAssertEqual(grid.items.map(\.id), ordered)
+        let viewModel = StartPageViewModel(bookmarkStore: bookmarkStore, historyStore: historyStore)
+        XCTAssertEqual(viewModel.favoriteItems.map(\.id), ordered)
     }
 
     @MainActor
@@ -296,6 +318,36 @@ final class FavoritesReorderTests: XCTestCase {
         }
         let grid = FavoritesGridView(bookmarkStore: store)
         grid.reload()
-        XCTAssertEqual(grid.favorites.map(\.title), ["A", "B", "C"])
+        XCTAssertEqual(grid.items.map(\.title), ["A", "B", "C", "F"])
+        XCTAssertFalse(grid.items.contains(where: { $0.title == "X" }))
+    }
+
+    @MainActor
+    func testUniversalGridReorderRoundTrip() throws {
+        let database = try OuterViewDatabase(inMemory: true)
+        let store = BookmarkStore(database: database)
+        let urlA = try XCTUnwrap(URL(string: "https://example.com/a"))
+        try store.add(title: "A", url: urlA, isFavorite: true, folderId: nil, sortOrder: 0)
+        let folder = try store.createFolder(title: "F", parentId: nil, isFavorite: true, sortOrder: 1)
+        let urlB = try XCTUnwrap(URL(string: "https://example.com/b"))
+        try store.add(title: "B", url: urlB, isFavorite: true, folderId: nil, sortOrder: 2)
+
+        let grid = FavoritesGridView(bookmarkStore: store)
+        grid.reload()
+        XCTAssertEqual(grid.items.map(\.title), ["A", "F", "B"])
+        let initialIDs = grid.items.map(\.id)
+        let folderID = folder.id
+        let ordered = FavoritesGridView.reorderedIDs(
+            currentIDs: initialIDs,
+            draggedIDs: [folderID],
+            destinationIndex: 0
+        )
+        XCTAssertEqual(ordered.first, folderID)
+        XCTAssertTrue(grid.applyOrderedFavorites(ordered))
+        XCTAssertEqual(grid.items.map(\.id), ordered)
+        try store.reorderItems(ordered)
+        grid.reload()
+        XCTAssertEqual(grid.items.map(\.id), ordered)
+        XCTAssertEqual(grid.items.map(\.title), ["F", "A", "B"])
     }
 }

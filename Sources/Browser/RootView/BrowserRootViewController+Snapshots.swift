@@ -184,8 +184,7 @@ extension BrowserRootViewController {
         startPageView?.reload()
         bookmarksLibraryView.startPageView?.reload()
         if isEditingAddress {
-            let favorites = StartPageViewModel.sortedFavorites(bookmarkStore?.fetchFavorites(rootOnly: true) ?? [])
-            editorView.setFavorites(favorites)
+            editorView.reloadFavorites()
         }
     }
 

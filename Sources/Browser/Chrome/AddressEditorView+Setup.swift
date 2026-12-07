@@ -159,33 +159,29 @@ extension AddressEditorView {
         regularFavoritesContainer.backgroundColor = .clear
         regularBodyContainer.addSubview(regularFavoritesContainer)
 
+        favoritesHeaderStack.axis = .horizontal
+        favoritesHeaderStack.spacing = 8
+        favoritesHeaderStack.alignment = .center
+        favoritesHeaderStack.translatesAutoresizingMaskIntoConstraints = false
+        regularFavoritesContainer.addSubview(favoritesHeaderStack)
+
+        favoritesBackButton.setImage(UIImage(systemName: "chevron.backward"), for: .normal)
+        favoritesBackButton.setTitle(" Favorites", for: .normal)
+        favoritesBackButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        favoritesBackButton.titleLabel?.adjustsFontForContentSizeCategory = true
+        favoritesBackButton.accessibilityLabel = "Back to Favorites"
+        favoritesBackButton.accessibilityIdentifier = "AddressEditor.FavoritesBack"
+        favoritesBackButton.isHidden = true
+        favoritesBackButton.addAction(UIAction { [weak self] _ in self?.handleFavoritesBack() }, for: .touchUpInside)
+        favoritesHeaderStack.addArrangedSubview(favoritesBackButton)
+
         favoritesHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
         favoritesHeaderLabel.text = "Favorites"
         favoritesHeaderLabel.font = .preferredFont(forTextStyle: .headline)
         favoritesHeaderLabel.adjustsFontForContentSizeCategory = true
         favoritesHeaderLabel.textColor = .label
-        regularFavoritesContainer.addSubview(favoritesHeaderLabel)
-
-        favoritesCollectionView.translatesAutoresizingMaskIntoConstraints = false
-        favoritesCollectionView.backgroundColor = .clear
-        favoritesCollectionView.alwaysBounceVertical = true
-        favoritesCollectionView.keyboardDismissMode = .onDrag
-        favoritesCollectionView.dataSource = self
-        favoritesCollectionView.delegate = self
-        favoritesCollectionView.register(
-            FavoriteTileCell.self,
-            forCellWithReuseIdentifier: FavoriteTileCell.reuseIdentifier
-        )
-        regularFavoritesContainer.addSubview(favoritesCollectionView)
-
-        favoritesEmptyLabel.translatesAutoresizingMaskIntoConstraints = false
-        favoritesEmptyLabel.text = "Favorites you add appear here"
-        favoritesEmptyLabel.font = .preferredFont(forTextStyle: .subheadline)
-        favoritesEmptyLabel.adjustsFontForContentSizeCategory = true
-        favoritesEmptyLabel.textColor = .secondaryLabel
-        favoritesEmptyLabel.textAlignment = .center
-        favoritesEmptyLabel.isHidden = true
-        regularFavoritesContainer.addSubview(favoritesEmptyLabel)
+        favoritesHeaderLabel.accessibilityIdentifier = "AddressEditor.FavoritesHeader"
+        favoritesHeaderStack.addArrangedSubview(favoritesHeaderLabel)
     }
 
     private func setupSharedInputs() {
@@ -232,14 +228,12 @@ extension AddressEditorView {
         headerHeight.priority = UILayoutPriority(999)
         let badgeLeading = leadingIconBadge.leadingAnchor.constraint(equalTo: regularHeaderRow.leadingAnchor, constant: 18)
         badgeLeading.priority = UILayoutPriority(999)
-        let favHeaderTop = favoritesHeaderLabel.topAnchor.constraint(equalTo: regularFavoritesContainer.topAnchor, constant: 10)
+        let favHeaderTop = favoritesHeaderStack.topAnchor.constraint(equalTo: regularFavoritesContainer.topAnchor, constant: 10)
         favHeaderTop.priority = UILayoutPriority(999)
-        let favHeaderLeading = favoritesHeaderLabel.leadingAnchor.constraint(equalTo: regularFavoritesContainer.leadingAnchor, constant: 24)
+        let favHeaderLeading = favoritesHeaderStack.leadingAnchor.constraint(equalTo: regularFavoritesContainer.leadingAnchor, constant: 24)
         favHeaderLeading.priority = UILayoutPriority(999)
-        let favHeaderTrailing = favoritesHeaderLabel.trailingAnchor.constraint(lessThanOrEqualTo: regularFavoritesContainer.trailingAnchor, constant: -24)
+        let favHeaderTrailing = favoritesHeaderStack.trailingAnchor.constraint(lessThanOrEqualTo: regularFavoritesContainer.trailingAnchor, constant: -24)
         favHeaderTrailing.priority = UILayoutPriority(999)
-        let favGridTop = favoritesCollectionView.topAnchor.constraint(equalTo: favoritesHeaderLabel.bottomAnchor, constant: 4)
-        favGridTop.priority = UILayoutPriority(999)
 
         NSLayoutConstraint.activate([
             dismissBackdropControl.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -304,17 +298,7 @@ extension AddressEditorView {
 
             favHeaderTop,
             favHeaderLeading,
-            favHeaderTrailing,
-
-            favGridTop,
-            favoritesCollectionView.leadingAnchor.constraint(equalTo: regularFavoritesContainer.leadingAnchor),
-            favoritesCollectionView.trailingAnchor.constraint(equalTo: regularFavoritesContainer.trailingAnchor),
-            favoritesCollectionView.bottomAnchor.constraint(equalTo: regularFavoritesContainer.bottomAnchor),
-
-            favoritesEmptyLabel.centerXAnchor.constraint(equalTo: regularFavoritesContainer.centerXAnchor),
-            favoritesEmptyLabel.centerYAnchor.constraint(equalTo: regularFavoritesContainer.centerYAnchor),
-            favoritesEmptyLabel.leadingAnchor.constraint(greaterThanOrEqualTo: regularFavoritesContainer.leadingAnchor, constant: 24),
-            favoritesEmptyLabel.trailingAnchor.constraint(lessThanOrEqualTo: regularFavoritesContainer.trailingAnchor, constant: -24)
+            favHeaderTrailing
         ])
         updateInputErrorConstraints()
     }
@@ -488,15 +472,8 @@ extension AddressEditorView {
     }
 
     func updateFavoritesItemSize() {
-        let availableWidth = regularCardView.bounds.width - 48
-        guard availableWidth > 80 else { return }
-        let columns = availableWidth >= 420 ? 4 : max(2, Int(availableWidth / 96))
-        let spacing = CGFloat(max(columns - 1, 0)) * favoritesFlowLayout.minimumInteritemSpacing
-        let itemWidth = max(FavoriteTileCell.tileLength, floor((availableWidth - spacing) / CGFloat(columns)))
-        let size = CGSize(width: itemWidth, height: FavoriteTileCell.cellHeight)
-        if favoritesFlowLayout.itemSize != size {
-            favoritesFlowLayout.itemSize = size
-            favoritesFlowLayout.invalidateLayout()
-        }
+        // Grid sizes itself in layoutSubviews; reassert layout here.
+        favoritesGridView?.setNeedsLayout()
+        favoritesGridView?.layoutIfNeeded()
     }
 }

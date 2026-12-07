@@ -216,20 +216,11 @@ extension BrowserRootViewController {
         }
         view.addSubview(verticalTabBarView)
 
-        let trailing = verticalTabBarView.trailingAnchor.constraint(
-            equalTo: view.safeAreaLayoutGuide.trailingAnchor,
-            constant: -16
-        )
-        let leading = verticalTabBarView.leadingAnchor.constraint(
-            equalTo: view.safeAreaLayoutGuide.leadingAnchor,
-            constant: 16
-        )
+        let trailing = verticalTabBarView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16)
+        let leading = verticalTabBarView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16)
         verticalTabBarTrailingConstraint = trailing
         verticalTabBarLeadingConstraint = leading
-        let bottom = verticalTabBarView.bottomAnchor.constraint(
-            equalTo: pillView.topAnchor,
-            constant: -16
-        )
+        let bottom = verticalTabBarView.bottomAnchor.constraint(equalTo: pillView.topAnchor, constant: -16)
         verticalTabBarBottomConstraint = bottom
 
         NSLayoutConstraint.activate([
@@ -283,18 +274,10 @@ extension BrowserRootViewController {
     func setupPill() {
         pillView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(pillView)
-        let pillHeight = pillView.heightAnchor.constraint(
-            equalToConstant: AddressBarView.heightForState(.expanded)
-        )
-        let pillLeading = pillView.leadingAnchor.constraint(
-            equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16
-        )
-        let pillTrailing = pillView.trailingAnchor.constraint(
-            equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16
-        )
-        pillCenterXConstraint = pillView.centerXAnchor.constraint(
-            equalTo: view.centerXAnchor
-        )
+        let pillHeight = pillView.heightAnchor.constraint(equalToConstant: AddressBarView.heightForState(.expanded))
+        let pillLeading = pillView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16)
+        let pillTrailing = pillView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16)
+        pillCenterXConstraint = pillView.centerXAnchor.constraint(equalTo: view.centerXAnchor)
         pillWidthConstraint = pillView.widthAnchor.constraint(
             equalToConstant: AddressBarView.widthForBounds(view.bounds.width)
         )
@@ -422,6 +405,43 @@ extension BrowserRootViewController {
             }
         }
         editorView.onDone = { [weak self] in self?.dismissStartPageOrEditing() }
+        editorView.bindFavoritesStore(bookmarkStore)
+        editorView.tabGroupsProvider = { [weak self] in
+            self?.overviewGroups() ?? []
+        }
+        editorView.onOpenInNewTab = { [weak self] url in
+            self?.openNewTab(with: url)
+        }
+        editorView.onOpenURLsInBackground = { [weak self] urls in
+            self?.openURLsInBackground(urls)
+        }
+        editorView.onOpenURLsInTabGroup = { [weak self] urls, group in
+            self?.openURLsInGroup(urls, groupId: group.id)
+        }
+        editorView.onOpenURLsInNewTabGroup = { [weak self] urls, name in
+            self?.openURLsInNewGroup(urls, name: name)
+        }
+        editorView.onRequestEdit = { [weak self] target in
+            self?.presentBookmarkEditor(for: target)
+        }
+        editorView.onDeleteFavorite = { [weak self] id in
+            guard let self, let bookmarkStore = self.bookmarkStore else { return }
+            do {
+                if bookmarkStore.fetchFolder(id: id) != nil {
+                    try bookmarkStore.deleteFolder(id: id)
+                } else {
+                    try bookmarkStore.delete(id: id)
+                }
+            } catch {
+                self.logPersistenceError(error, operation: "deleteFavorite")
+            }
+            self.updateStartPageContent()
+            self.bookmarksLibraryView.reload()
+        }
+        editorView.onDidMutateFavorites = { [weak self] in
+            self?.updateStartPageContent()
+            self?.bookmarksLibraryView.reload()
+        }
     }
 
     func setupLibrary() {

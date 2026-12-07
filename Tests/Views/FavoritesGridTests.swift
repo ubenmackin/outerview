@@ -4,7 +4,9 @@
 //
 
 import CoreGraphics
+import Foundation
 @testable import OuterView
+import UIKit
 import XCTest
 
 final class FavoritesGridTests: XCTestCase {
@@ -68,5 +70,52 @@ final class FavoritesGridTests: XCTestCase {
             columns: columns
         )
         XCTAssertEqual(layout.itemSize, expected)
+    }
+
+    @MainActor
+    func testUniversalGridShowsFoldersInRootOrder() throws {
+        let database = try OuterViewDatabase(inMemory: true)
+        let store = BookmarkStore(database: database)
+        let urlA = try XCTUnwrap(URL(string: "https://example.com/a"))
+        try store.add(title: "A", url: urlA, isFavorite: true, folderId: nil, sortOrder: 0)
+        let folder = try store.createFolder(title: "F", parentId: nil, isFavorite: true, sortOrder: 1)
+        let urlB = try XCTUnwrap(URL(string: "https://example.com/b"))
+        try store.add(title: "B", url: urlB, isFavorite: true, folderId: nil, sortOrder: 2)
+        let urlX = try XCTUnwrap(URL(string: "https://example.com/x"))
+        try store.add(title: "X", url: urlX, isFavorite: true, folderId: folder.id, sortOrder: 0)
+
+        let grid = FavoritesGridView(bookmarkStore: store)
+        grid.reload()
+
+        XCTAssertTrue(grid.isAtRoot)
+        XCTAssertEqual(grid.currentTitle, "Favorites")
+        let fetchedFolders = store.fetchFolders(parentId: nil, isFavorite: true)
+        let fetchedBookmarks = store.fetchFavorites(rootOnly: true)
+        let expected = StartPageViewModel.sortedFavoriteItems(
+            fetchedFolders.map(FavoriteItem.folder) + fetchedBookmarks.map(FavoriteItem.bookmark)
+        )
+        XCTAssertEqual(grid.items.map(\.id), expected.map(\.id))
+        XCTAssertEqual(grid.items.map(\.title), ["A", "F", "B"])
+
+        let collectionView = try XCTUnwrap(
+            grid.subviews.first(where: { $0 is UICollectionView }) as? UICollectionView
+        )
+        let folderIndex = try XCTUnwrap(grid.items.firstIndex(where: { $0.id == folder.id }))
+        let cell = try XCTUnwrap(
+            grid.collectionView(collectionView, cellForItemAt: IndexPath(item: folderIndex, section: 0))
+                as? FavoriteTileCell
+        )
+        XCTAssertEqual(cell.accessibilityIdentifier, "StartPage.Folder.F")
+        XCTAssertTrue(cell.accessibilityLabel?.contains("folder") ?? false)
+
+        grid.openFolder(folder)
+        XCTAssertFalse(grid.isAtRoot)
+        XCTAssertEqual(grid.currentTitle, "F")
+        XCTAssertEqual(grid.items.map(\.title), ["X"])
+
+        grid.popFolder()
+        XCTAssertTrue(grid.isAtRoot)
+        XCTAssertEqual(grid.currentTitle, "Favorites")
+        XCTAssertEqual(grid.items.map(\.title), ["A", "F", "B"])
     }
 }

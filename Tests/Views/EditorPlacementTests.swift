@@ -156,14 +156,17 @@ final class EditorPlacementTests: XCTestCase {
         let innerFrame = CGRect(x: 0, y: 0, width: 951, height: 669)
         let editor = makeEditor(placement: .regular, frame: innerFrame)
         let appleURL = try XCTUnwrap(URL(string: "https://www.apple.com"))
-        let favorite = Bookmark(title: "Apple", url: appleURL, addedAt: Date(), isFavorite: true)
+        let database = try OuterViewDatabase(inMemory: true)
+        let store = BookmarkStore(database: database)
+        try store.add(title: "Apple", url: appleURL, isFavorite: true)
+        editor.bindFavoritesStore(store)
+        editor.reloadFavorites()
 
         editor.configure(
             text: appleURL.absoluteString,
             suggestions: [],
             engine: .google,
-            activeURL: appleURL,
-            favorites: [favorite]
+            activeURL: appleURL
         )
         XCTAssertTrue(editor.areFavoritesVisible)
         XCTAssertFalse(editor.areSuggestionsVisible)
@@ -175,7 +178,7 @@ final class EditorPlacementTests: XCTestCase {
         XCTAssertFalse(editor.areSuggestionsVisible)
 
         // Clearing text with non-empty recent-search suggestions surfaces suggestions.
-        editor.configure(text: "", suggestions: [searchSuggestion], engine: .google, favorites: [favorite])
+        editor.configure(text: "", suggestions: [searchSuggestion], engine: .google)
         XCTAssertFalse(editor.areFavoritesVisible)
         XCTAssertTrue(editor.areSuggestionsVisible)
     }
