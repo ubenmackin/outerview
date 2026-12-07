@@ -1,19 +1,33 @@
-//
-//  FavoritesGridView.swift
-//  OuterView
-//
+// Favorites — Universal folder-aware favorites grid.
 
 import os
 import UIKit
 
-/// Displays user favorites as large favicon tiles in a responsive grid.
+/// Universal favorites grid showing folders plus bookmarks in shared order.
 @MainActor
 final class FavoritesGridView: UIView {
-    var onOpenURL: (@MainActor (URL) -> Void)?
-    var onDeleteFavorite: (@MainActor (UUID) -> Void)?
+    var onOpenBookmark: (@MainActor (URL) -> Void)?
+    var onDeleteItem: (@MainActor (UUID) -> Void)?
+    var onOpenInNewTab: (@MainActor (URL) -> Void)?
+    var onOpenURLsInBackground: (@MainActor ([URL]) -> Void)?
+    var onOpenURLsInTabGroup: (@MainActor ([URL], TabGroup) -> Void)?
+    var onOpenURLsInNewTabGroup: (@MainActor ([URL], String) -> Void)?
+    var onRequestEdit: (@MainActor (BookmarkEditorTarget) -> Void)?
+    var tabGroupsProvider: (@MainActor () -> [TabGroup])?
+    var onNavigationChange: (@MainActor () -> Void)?
 
     private let bookmarkStore: BookmarkStore
-    private(set) var favorites: [Bookmark] = []
+    private(set) var items: [FavoriteItem] = []
+    private(set) var folderStack: [BookmarkFolder] = []
+    private(set) var currentFolder: BookmarkFolder?
+
+    var isAtRoot: Bool {
+        folderStack.isEmpty
+    }
+
+    var currentTitle: String {
+        currentFolder?.title ?? "Favorites"
+    }
 
     private let collectionView: UICollectionView
     private let flowLayout: UICollectionViewFlowLayout
@@ -69,23 +83,108 @@ final class FavoritesGridView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func openFolder(_ folder: BookmarkFolder) {
+        folderStack.append(folder)
+        currentFolder = folder
+        reload()
+        onNavigationChange?()
+    }
+
+    func popFolder() {
+        guard !folderStack.isEmpty else { return }
+        folderStack.removeLast()
+        currentFolder = folderStack.last
+        reload()
+        onNavigationChange?()
+    }
+
+    func resetToRoot() {
+        guard !isAtRoot || currentFolder != nil else { return }
+        folderStack.removeAll()
+        currentFolder = nil
+        reload()
+        onNavigationChange?()
+    }
+
     func reload() {
-        favorites = StartPageViewModel.sortedFavorites(bookmarkStore.fetchFavorites(rootOnly: true))
-        collectionView.isHidden = favorites.isEmpty
-        emptyLabel.isHidden = !favorites.isEmpty
+        if let currentFolder {
+            let bookmarks = bookmarkStore.fetchBookmarks(folderId: currentFolder.id)
+            let folders = bookmarkStore.fetchFolders(parentId: currentFolder.id)
+            let combined = folders.map(FavoriteItem.folder) + bookmarks.map(FavoriteItem.bookmark)
+            items = StartPageViewModel.sortedFavoriteItems(combined)
+        } else {
+            let bookmarks = bookmarkStore.fetchFavorites(rootOnly: true)
+            let folders = bookmarkStore.fetchFolders(parentId: nil, isFavorite: true)
+            let combined = folders.map(FavoriteItem.folder) + bookmarks.map(FavoriteItem.bookmark)
+            items = StartPageViewModel.sortedFavoriteItems(combined)
+        }
+        collectionView.isHidden = items.isEmpty
+        emptyLabel.isHidden = !items.isEmpty
         collectionView.reloadData()
     }
 
     func applyOrderedFavorites(_ ordered: [UUID]) -> Bool {
-        let byID = Dictionary(uniqueKeysWithValues: favorites.map { ($0.id, $0) })
-        var rebuilt: [Bookmark] = []
+        let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        var rebuilt: [FavoriteItem] = []
         rebuilt.reserveCapacity(ordered.count)
         for id in ordered {
-            guard let bookmark = byID[id] else { return false }
-            rebuilt.append(bookmark)
+            guard let item = byID[id] else { return false }
+            rebuilt.append(item)
         }
-        favorites = rebuilt
+        items = rebuilt
         return true
+    }
+
+    private func loadableURLs(in folder: BookmarkFolder) -> [URL] {
+        let all = bookmarkStore.fetchAllBookmarks(inFolderId: folder.id)
+        return Array(all.map(\.url).filter { URLNormalizer.isLoadable($0) }.prefix(TabPool.livePageLimit))
+    }
+
+    func folderContextMenu(for folder: BookmarkFolder) -> UIMenu? {
+        let urls = loadableURLs(in: folder)
+        let actions = BookmarkFolderContextActions(
+            onOpenInNewTab: { [weak self] url in
+                self?.onOpenInNewTab?(url)
+            },
+            onOpenURLsInBackground: { [weak self] urls in
+                self?.onOpenURLsInBackground?(urls)
+            },
+            onOpenURLsInTabGroup: { [weak self] urls, group in
+                self?.onOpenURLsInTabGroup?(urls, group)
+            },
+            onOpenURLsInNewTabGroup: { [weak self] urls, name in
+                self?.onOpenURLsInNewTabGroup?(urls, name)
+            },
+            onRequestEdit: { [weak self] folder in
+                self?.onRequestEdit?(.editFolder(folder))
+            },
+            onDelete: { [weak self] folder in
+                if let onDelete = self?.onDeleteItem {
+                    onDelete(folder.id)
+                } else {
+                    do {
+                        try self?.bookmarkStore.deleteFolder(id: folder.id)
+                        self?.reload()
+                    } catch {
+                        Logger(subsystem: "com.volcrypt.OuterView", category: "Persistence")
+                            .error("deleteFolder failed: \(error.localizedDescription, privacy: .public)")
+                    }
+                }
+            },
+            presentNewTabGroupPrompt: { [weak self] defaultTitle, onSave in
+                BookmarkFolderContextMenu.presentNewTabGroupAlert(
+                    from: self?.window,
+                    defaultTitle: defaultTitle,
+                    onSave: onSave
+                )
+            }
+        )
+        return BookmarkFolderContextMenu.build(
+            for: folder,
+            urls: urls,
+            tabGroups: tabGroupsProvider?() ?? [],
+            actions: actions
+        )
     }
 
     override func layoutSubviews() {
@@ -138,7 +237,7 @@ final class FavoritesGridView: UIView {
 
 extension FavoritesGridView: UICollectionViewDataSource, UICollectionViewDelegate {
     func collectionView(_: UICollectionView, numberOfItemsInSection _: Int) -> Int {
-        favorites.count
+        items.count
     }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
@@ -149,21 +248,36 @@ extension FavoritesGridView: UICollectionViewDataSource, UICollectionViewDelegat
         else {
             return UICollectionViewCell()
         }
-        let bookmark = favorites[indexPath.item]
-        cell.onCopyURL = {
-            UIPasteboard.general.url = bookmark.url
+        let item = items[indexPath.item]
+        switch item {
+        case let .bookmark(bookmark):
+            cell.onCopyURL = {
+                UIPasteboard.general.url = bookmark.url
+            }
+            cell.onDelete = { [weak self] in
+                self?.onDeleteItem?(bookmark.id)
+            }
+            cell.configure(with: bookmark)
+        case let .folder(folder):
+            cell.onCopyURL = nil
+            cell.onDelete = { [weak self] in
+                self?.onDeleteItem?(folder.id)
+            }
+            let previews = bookmarkStore.fetchPreviewBookmarks(forFolderId: folder.id, limit: 4)
+            cell.configure(with: folder, previewBookmarks: previews)
         }
-        cell.onDelete = { [weak self] in
-            self?.onDeleteFavorite?(bookmark.id)
-        }
-        cell.configure(with: bookmark)
         return cell
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: true)
-        let bookmark = favorites[indexPath.item]
-        onOpenURL?(bookmark.url)
+        let item = items[indexPath.item]
+        switch item {
+        case let .bookmark(bookmark):
+            onOpenBookmark?(bookmark.url)
+        case let .folder(folder):
+            openFolder(folder)
+        }
     }
 
     func collectionView(
@@ -171,19 +285,27 @@ extension FavoritesGridView: UICollectionViewDataSource, UICollectionViewDelegat
         contextMenuConfigurationForItemAt indexPath: IndexPath,
         point _: CGPoint
     ) -> UIContextMenuConfiguration? {
-        let bookmark = favorites[indexPath.item]
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-            let copyAction = UIAction(title: "Copy URL", image: UIImage(systemName: "doc.on.doc")) { _ in
-                UIPasteboard.general.url = bookmark.url
+        guard indexPath.item < items.count else { return nil }
+        let item = items[indexPath.item]
+        switch item {
+        case let .bookmark(bookmark):
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                let copyAction = UIAction(title: "Copy Link", image: UIImage(systemName: "doc.on.doc")) { _ in
+                    UIPasteboard.general.url = bookmark.url
+                }
+                let deleteAction = UIAction(
+                    title: "Remove from Favorites",
+                    image: UIImage(systemName: "star.slash"),
+                    attributes: .destructive
+                ) { _ in
+                    self?.onDeleteItem?(bookmark.id)
+                }
+                return UIMenu(children: [copyAction, deleteAction])
             }
-            let deleteAction = UIAction(
-                title: "Remove from Favorites",
-                image: UIImage(systemName: "trash"),
-                attributes: .destructive
-            ) { _ in
-                self?.onDeleteFavorite?(bookmark.id)
+        case let .folder(folder):
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                self?.folderContextMenu(for: folder)
             }
-            return UIMenu(children: [copyAction, deleteAction])
         }
     }
 }
@@ -196,9 +318,9 @@ extension FavoritesGridView: UICollectionViewDragDelegate, UICollectionViewDropD
         itemsForBeginning _: UIDragSession,
         at indexPath: IndexPath
     ) -> [UIDragItem] {
-        guard Self.canBeginDrag(itemCount: favorites.count, index: indexPath.item) else { return [] }
+        guard Self.canBeginDrag(itemCount: items.count, index: indexPath.item) else { return [] }
         let dragItem = UIDragItem(itemProvider: NSItemProvider())
-        dragItem.localObject = favorites[indexPath.item].id
+        dragItem.localObject = items[indexPath.item].id
         return [dragItem]
     }
 
@@ -220,7 +342,7 @@ extension FavoritesGridView: UICollectionViewDragDelegate, UICollectionViewDropD
         guard coordinator.proposal.operation == .move else { return }
         let localItems = coordinator.items.filter { $0.dragItem.localObject is UUID }
         guard !localItems.isEmpty else { return }
-        let currentIDs = favorites.map(\.id)
+        let currentIDs = items.map(\.id)
         guard !currentIDs.isEmpty else { return }
         let draggedIDs = localItems.compactMap { $0.dragItem.localObject as? UUID }
         guard !draggedIDs.isEmpty else { return }
@@ -252,10 +374,10 @@ extension FavoritesGridView: UICollectionViewDragDelegate, UICollectionViewDropD
         }, completion: { [weak self] _ in
             guard let self else { return }
             do {
-                try self.bookmarkStore.reorderBookmarks(ordered)
+                try self.bookmarkStore.reorderItems(ordered)
             } catch {
                 Logger(subsystem: "com.volcrypt.OuterView", category: "Persistence")
-                    .error("reorderFavorites failed: \(error.localizedDescription, privacy: .public)")
+                    .error("reorderItems failed: \(error.localizedDescription, privacy: .public)")
                 self.reload()
             }
         })

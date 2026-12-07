@@ -124,14 +124,22 @@ final class BookmarkFolderContextMenuTests: XCTestCase {
         _ = try bookmarkStore.add(title: "Doc 1", url: Fixture.url1, folderId: folder.id)
 
         let viewModel = StartPageViewModel(bookmarkStore: bookmarkStore, historyStore: historyStore)
-        let startPage = StartPageView(viewModel: viewModel)
 
         // Verify folder loadable URLs
         let urls = viewModel.loadableURLs(in: folder)
         XCTAssertEqual(urls, [Fixture.url1])
 
-        // Verify folder menu generates properly from StartPageView
-        let menu = try XCTUnwrap(startPage.folderContextMenu(for: folder))
+        // Verify folder menu generates properly via universal grid path.
+        let actions = BookmarkFolderContextActions(
+            onOpenInNewTab: { _ in },
+            onOpenURLsInBackground: { _ in },
+            onOpenURLsInTabGroup: { _, _ in },
+            onOpenURLsInNewTabGroup: { _, _ in },
+            onRequestEdit: { _ in },
+            onDelete: { _ in },
+            presentNewTabGroupPrompt: { _, _ in }
+        )
+        let menu = BookmarkFolderContextMenu.build(for: folder, urls: urls, tabGroups: [], actions: actions)
         XCTAssertEqual(menu.children.count, 5)
         XCTAssertEqual(
             menu.children.map(\.title),

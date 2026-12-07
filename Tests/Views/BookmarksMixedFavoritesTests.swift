@@ -84,4 +84,79 @@ final class BookmarksMixedFavoritesTests: XCTestCase {
         XCTAssertEqual(startPageVM.favoriteItems[0].id, bookmark.id)
         XCTAssertEqual(startPageVM.favoriteItems[1].id, folder.id)
     }
+
+    func testRootOrderMatchesLibrary() throws {
+        let database = try OuterViewDatabase(inMemory: true)
+        let bookmarkStore = BookmarkStore(database: database)
+        let historyStore = HistoryStore(database: database)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "BookmarksMixedFavoritesTests-RootParity-\(UUID())"))
+
+        // Bookmark-first order proves universal sort, not folders-on-top.
+        let bookmark = try XCTUnwrap(bookmarkStore.add(title: "Link 1", url: Fixture.urlA, isFavorite: true, sortOrder: 0))
+        let folder = try bookmarkStore.createFolder(title: "Folder 1", isFavorite: true, sortOrder: 1)
+
+        let browser = BookmarksBrowserView(bookmarkStore: bookmarkStore, defaults: defaults)
+        let table = browser.tableView
+        table.delegate?.tableView?(table, didSelectRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertTrue(browser.isViewingFavorites)
+        let rowCount = browser.tableView(table, numberOfRowsInSection: 0)
+        XCTAssertEqual(rowCount, 2)
+        var libraryIDs: [UUID] = []
+        for row in 0 ..< rowCount {
+            let indexPath = IndexPath(row: row, section: 0)
+            if let id = browser.visibleBookmarkID(at: indexPath) {
+                libraryIDs.append(id)
+            } else if let id = browser.visibleFolderID(at: indexPath) {
+                libraryIDs.append(id)
+            }
+        }
+
+        let startPageVM = StartPageViewModel(bookmarkStore: bookmarkStore, historyStore: historyStore)
+        let startPageIDs = startPageVM.favoriteItems.map(\.id)
+
+        let editor = AddressEditorView()
+        editor.bindFavoritesStore(bookmarkStore)
+        let editorIDs = try XCTUnwrap(editor.favoritesGridView).items.map(\.id)
+
+        XCTAssertEqual(libraryIDs, [bookmark.id, folder.id])
+        XCTAssertEqual(startPageIDs, libraryIDs)
+        XCTAssertEqual(editorIDs, libraryIDs)
+    }
+
+    func testEditorReorderSyncsToStartPage() throws {
+        let database = try OuterViewDatabase(inMemory: true)
+        let bookmarkStore = BookmarkStore(database: database)
+        let historyStore = HistoryStore(database: database)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "BookmarksMixedFavoritesTests-EditorSync-\(UUID())"))
+
+        let folder = try bookmarkStore.createFolder(title: "Folder 1", isFavorite: true, sortOrder: 0)
+        let bookmark = try XCTUnwrap(bookmarkStore.add(title: "Link 1", url: Fixture.urlA, isFavorite: true, sortOrder: 1))
+
+        let editor = AddressEditorView()
+        editor.bindFavoritesStore(bookmarkStore)
+        let grid = try XCTUnwrap(editor.favoritesGridView)
+        XCTAssertEqual(grid.items.map(\.id), [folder.id, bookmark.id])
+
+        let currentIDs = grid.items.map(\.id)
+        let reordered = FavoritesGridView.reorderedIDs(
+            currentIDs: currentIDs,
+            draggedIDs: [bookmark.id],
+            destinationIndex: 0
+        )
+        XCTAssertEqual(reordered, [bookmark.id, folder.id])
+        try bookmarkStore.reorderItems(reordered)
+        editor.reloadFavorites()
+        XCTAssertEqual(editor.favoritesGridView?.items.map(\.id), reordered)
+
+        let startPageVM = StartPageViewModel(bookmarkStore: bookmarkStore, historyStore: historyStore)
+        XCTAssertEqual(startPageVM.favoriteItems.map(\.id), reordered)
+
+        let browser = BookmarksBrowserView(bookmarkStore: bookmarkStore, defaults: defaults)
+        let table = browser.tableView
+        table.delegate?.tableView?(table, didSelectRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertTrue(browser.isViewingFavorites)
+        XCTAssertEqual(browser.tableView(table, numberOfRowsInSection: 0), 2)
+        XCTAssertEqual(browser.visibleBookmarkID(at: IndexPath(row: 0, section: 0)), bookmark.id)
+        XCTAssertEqual(browser.visibleFolderID(at: IndexPath(row: 1, section: 0)), folder.id)
+    }
 }

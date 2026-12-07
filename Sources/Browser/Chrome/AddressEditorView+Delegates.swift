@@ -1,4 +1,4 @@
-// Chrome — Address editor table, collection, and text-field delegate conformance.
+// Chrome — Address editor table and text-field delegate conformance.
 
 import UIKit
 
@@ -78,36 +78,6 @@ extension AddressEditorView: UITableViewDataSource, UITableViewDelegate {
         tableView.deselectRow(at: indexPath, animated: true)
         guard let suggestion = suggestion(at: indexPath) else { return }
         onSelectSuggestion?(suggestion)
-    }
-}
-
-// MARK: - UICollectionViewDataSource, UICollectionViewDelegate
-
-extension AddressEditorView: UICollectionViewDataSource, UICollectionViewDelegate {
-    func collectionView(_: UICollectionView, numberOfItemsInSection _: Int) -> Int {
-        favorites.count
-    }
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        cellForItemAt indexPath: IndexPath
-    ) -> UICollectionViewCell {
-        guard let cell = collectionView.dequeueReusableCell(
-            withReuseIdentifier: FavoriteTileCell.reuseIdentifier,
-            for: indexPath
-        ) as? FavoriteTileCell
-        else {
-            return UICollectionViewCell()
-        }
-        let bookmark = favorites[indexPath.item]
-        cell.configure(with: bookmark)
-        return cell
-    }
-
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        collectionView.deselectItem(at: indexPath, animated: true)
-        let bookmark = favorites[indexPath.item]
-        onSelectFavorite?(bookmark.url)
     }
 }
 
