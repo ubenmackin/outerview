@@ -76,6 +76,7 @@ final class BackgroundDownloadService: NSObject, URLSessionDownloadDelegate {
     @MainActor private var tasks: [UUID: URLSessionDownloadTask] = [:]
     @MainActor private var taskIDs: [ObjectIdentifier: UUID] = [:]
     @MainActor private var names: [UUID: String] = [:]
+    @MainActor private var failedRequests: [UUID: URLRequest] = [:]
 
     override private init() {
         super.init()
@@ -112,6 +113,7 @@ final class BackgroundDownloadService: NSObject, URLSessionDownloadDelegate {
             // Reuse the synchronously registered row so suspend during fetch keeps it.
             let destination = manager.nextDestinationURL(for: clean, excluding: rowID)
             manager.renameRow(id: rowID, name: destination.lastPathComponent, fileURL: destination)
+            failedRequests[rowID] = request
             // Tests record rows without touching the daemon so teardown never stalls.
             guard !AppEnvironment.isTestHost else { return rowID }
             let task = session.downloadTask(with: request)
@@ -124,6 +126,7 @@ final class BackgroundDownloadService: NSObject, URLSessionDownloadDelegate {
         // Reserve the destination upfront so same-name transfers diverge.
         let destination = manager.nextDestinationURL(for: clean, excluding: nil)
         let id = manager.registerRow(name: destination.lastPathComponent, fileURL: destination)
+        failedRequests[id] = request
         // Tests record rows without touching the daemon so teardown never stalls.
         guard !AppEnvironment.isTestHost else { return id }
         let task = session.downloadTask(with: request)
@@ -138,6 +141,28 @@ final class BackgroundDownloadService: NSObject, URLSessionDownloadDelegate {
     @MainActor
     func cancel(id: UUID) {
         tasks[id]?.cancel()
+        failedRequests[id] = nil
+    }
+
+    /// True when a failed row keeps its request for a byte-zero retry.
+    @MainActor
+    func hasStashedRequest(for id: UUID) -> Bool {
+        failedRequests[id] != nil
+    }
+
+    /// Retries a failed row from byte zero using the stashed request.
+    @MainActor
+    func retry(id: UUID) -> Bool {
+        guard let manager = effectiveManager,
+              let index = manager.rows.firstIndex(where: { $0.id == id }),
+              case .failed = manager.rows[index].state,
+              let request = failedRequests[id],
+              request.url.map(URLNormalizer.isLoadable) ?? false
+        else { return false }
+        manager.restartForRetry(id: id)
+        guard !AppEnvironment.isTestHost else { return true }
+        let name = manager.rows.first(where: { $0.id == id })?.name ?? "download"
+        return start(request: request, suggestedName: name, reusing: id) != nil
     }
 
     /// Live task behind a row id, so tests can attach it to delegate callbacks.
@@ -432,6 +457,7 @@ final class BackgroundDownloadService: NSObject, URLSessionDownloadDelegate {
             }
             manager.renameRow(id: rowID, name: destination.lastPathComponent, fileURL: destination)
             manager.completeDownload(id: rowID)
+            failedRequests[rowID] = nil
             return true
         }
         // Relaunch without mapping still surfaces a finished row.

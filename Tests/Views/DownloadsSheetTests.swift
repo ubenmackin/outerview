@@ -331,4 +331,42 @@ final class DownloadsSheetTests: XCTestCase {
         XCTAssertTrue(hosting.view.superview === root.downloadsContainer)
         XCTAssertTrue(root.downloadsContainer.subviews.contains(hosting.view))
     }
+
+    func testRootDownloadsSheetWiresRetryClosures() throws {
+        let root = try makeRoot()
+        root.presentDownloadsSheet()
+        let hosting = try XCTUnwrap(root.downloadsHosting as? UIHostingController<DownloadsSheetView>)
+        XCTAssertNotNil(hosting.rootView.onRetry)
+        XCTAssertNotNil(hosting.rootView.canRetry)
+        root.dismissDownloadsSheet()
+    }
+
+    func testRetryDownloadKeepsUnstashableRowFailed() throws {
+        let root = try makeRoot()
+        let id = root.downloadsManager.registerRow(name: "orphan.zip", fileURL: nil)
+        root.downloadsManager.failDownload(id: id, reason: "lost")
+        XCTAssertFalse(BackgroundDownloadService.shared.hasStashedRequest(for: id))
+        root.retryDownload(id: id)
+        XCTAssertEqual(root.downloadsManager.rows.first(where: { $0.id == id })?.state, .failed("lost"))
+    }
+
+    func testFailedRowRetryButtonFiresCallback() throws {
+        let manager = DownloadsManager()
+        let id = manager.registerRow(name: "report.pdf", fileURL: nil)
+        manager.failDownload(id: id, reason: "lost")
+        let row = try XCTUnwrap(manager.rows.first(where: { $0.id == id }))
+        var forwarded: UUID?
+        let view = DownloadsSheetView(
+            manager: manager,
+            onRetry: { forwarded = $0 },
+            canRetry: { _ in true }
+        )
+        guard case .failed = row.state else {
+            XCTFail("expected failed row")
+            return
+        }
+        XCTAssertTrue(view.canRetry?(row.id) == true)
+        view.onRetry?(row.id)
+        XCTAssertEqual(forwarded, row.id)
+    }
 }

@@ -171,6 +171,18 @@ extension BrowserRootViewController: WebPageUIDelegateHandler {
         }
     }
 
+    func webPageController(
+        _: WebPageController,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame _: WKFrameInfo,
+        completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void
+    ) {
+        let coordinator = FileUploadPickerCoordinator(completion: completionHandler)
+        let picker = coordinator.makePicker(allowsMultipleSelection: parameters.allowsMultipleSelection)
+        coordinator.beginRetainingSelf()
+        present(picker, animated: true)
+    }
+
     private func presentJSDialog<Result: Sendable>(
         for frame: WKFrameInfo,
         defaultValue: Result,

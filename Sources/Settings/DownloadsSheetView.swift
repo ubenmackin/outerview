@@ -19,6 +19,8 @@ struct DownloadsSheetView: View {
     var onOpenFiles: (@MainActor () -> Void)?
     var onClearAll: (@MainActor () -> Void)?
     var onDone: (@MainActor () -> Void)?
+    var onRetry: (@MainActor (UUID) -> Void)?
+    var canRetry: (@MainActor (UUID) -> Bool)?
     @Environment(\.dismiss) private var dismiss
     private let clearAllGate = DownloadsClearAllGate()
 
@@ -86,6 +88,13 @@ struct DownloadsSheetView: View {
                                             .font(.footnote)
                                             .foregroundStyle(.red)
                                     }
+                                }
+                                if case .failed = row.state, canRetry?(row.id) == true {
+                                    Spacer()
+                                    Button("Retry") {
+                                        onRetry?(row.id)
+                                    }
+                                    .accessibilityLabel("Retry \(row.name)")
                                 }
                             }
                             .accessibilityElement(children: .combine)
