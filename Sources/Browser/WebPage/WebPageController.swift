@@ -82,6 +82,13 @@ protocol WebPageUIDelegateHandler: AnyObject {
         defaultText: String?,
         initiatedByFrame frame: WKFrameInfo
     ) async -> String?
+
+    func webPageController(
+        _ controller: WebPageController,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void
+    )
 }
 
 /// Wraps a single WKWebView with navigation actions, snapshot publication, and

@@ -47,7 +47,9 @@ extension BrowserRootViewController {
             inlineCommands: isModalSheet,
             onOpenFiles: { [weak self] in self?.presentDownloadsFilesPicker() },
             onClearAll: { [weak self] in self?.downloadsManager.deleteAll() },
-            onDone: { [weak self] in self?.dismissDownloadsSheet() }
+            onDone: { [weak self] in self?.dismissDownloadsSheet() },
+            onRetry: { [weak self] id in self?.retryDownload(id: id) },
+            canRetry: { id in BackgroundDownloadService.shared.hasStashedRequest(for: id) }
         )
         let hosting = UIHostingController(rootView: sheet)
         downloadsHosting = hosting
@@ -80,6 +82,10 @@ extension BrowserRootViewController {
         }
         updateRailItems()
         applyRailViews(animated: true)
+    }
+
+    func retryDownload(id: UUID) {
+        _ = BackgroundDownloadService.shared.retry(id: id)
     }
 
     /// Presented destructive prompt; tests drive confirm/cancel through it.

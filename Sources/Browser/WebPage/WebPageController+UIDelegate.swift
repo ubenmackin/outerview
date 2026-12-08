@@ -77,6 +77,19 @@ extension WebPageController: WKUIDelegate {
 
     func webView(
         _: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void
+    ) {
+        guard let handler = uiDelegateHandler else {
+            completionHandler(nil)
+            return
+        }
+        handler.webPageController(self, runOpenPanelWith: parameters, initiatedByFrame: frame, completionHandler: completionHandler)
+    }
+
+    func webView(
+        _: WKWebView,
         contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
         completionHandler: @escaping @MainActor (UIContextMenuConfiguration?) -> Void
     ) {

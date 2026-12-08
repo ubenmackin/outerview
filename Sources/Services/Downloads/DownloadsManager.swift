@@ -380,6 +380,16 @@ final class DownloadsManager: NSObject {
         }
     }
 
+    /// Restarts a failed row from byte zero so retry never resumes a partial file.
+    func restartForRetry(id: UUID) {
+        guard let index = rows.firstIndex(where: { $0.id == id }),
+              case .failed = rows[index].state
+        else { return }
+        rows[index].state = .inProgress
+        rows[index].progress = 0
+        rows[index].sizeLabel = ""
+    }
+
     #if DEBUG
         /// Live foreground download count; tables must stay in sync.
         var trackedDownloadCount: Int {
