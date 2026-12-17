@@ -51,14 +51,104 @@ final class TabBackgroundLoadTests: XCTestCase {
         // Rejected schemes drain immediately, proving the queue completes.
         let rejected = try XCTUnwrap(URL(string: "tel:5550100"))
         XCTAssertFalse(URLNormalizer.isLoadable(rejected))
-        let drained: UIImage? = await withCheckedContinuation { continuation in
-            let completion: @MainActor (UIImage?) -> Void = { image in
-                continuation.resume(returning: image)
+        let drained: TabPreviewResult = await withCheckedContinuation { continuation in
+            let completion: @MainActor (TabPreviewResult) -> Void = { result in
+                continuation.resume(returning: result)
             }
             TabPreviewLoader.shared.enqueue(url: rejected, for: UUID(), isPrivate: false, completion: completion)
         }
-        XCTAssertNil(drained)
+        XCTAssertNil(drained.image)
+        XCTAssertNil(drained.url)
+        XCTAssertNil(drained.title)
         XCTAssertEqual(root.selectedTabID, selected)
+    }
+
+    func testBackgroundPreviewResultResolvesUnselectedTab() throws {
+        let root = try makeRoot()
+        root.createNewTab()
+        let selected = try XCTUnwrap(root.selectedTabID)
+        let wrapperURL = try XCTUnwrap(URL(string: "https://app.link.reddit.com/r/example/comments/1"))
+        let finalURL = try XCTUnwrap(URL(string: "https://www.reddit.com/r/example/comments/1"))
+        root.openInNewTab(url: wrapperURL, background: true)
+        let background = try XCTUnwrap(root.tabs.last)
+        let marker = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { context in
+            UIColor.systemBlue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        root.applyBackgroundPreviewResult(
+            TabPreviewResult(image: marker, url: finalURL, title: "Final Title"),
+            for: background.id,
+            originURL: wrapperURL
+        )
+        XCTAssertEqual(root.selectedTabID, selected)
+        XCTAssertEqual(background.url, finalURL)
+        XCTAssertEqual(background.title, "Final Title")
+        XCTAssertEqual(root.screenshotTabPreviews[background.id], marker)
+        let item = try XCTUnwrap(root.overviewItems().first(where: { $0.id == background.id }))
+        XCTAssertEqual(item.url, finalURL)
+        XCTAssertEqual(item.title, "Final Title")
+        let stored = try XCTUnwrap(root.tabStore?.loadSession().tabs.first(where: { $0.id == background.id }))
+        XCTAssertEqual(stored.url, finalURL)
+        XCTAssertEqual(stored.title, "Final Title")
+    }
+
+    func testBackgroundPreviewResultIgnoresSelectedTab() throws {
+        let root = try makeRoot()
+        root.createNewTab()
+        let selectedID = try XCTUnwrap(root.selectedTabID)
+        let record = try XCTUnwrap(root.tabs.first(where: { $0.id == selectedID }))
+        let wrapperURL = try XCTUnwrap(URL(string: "https://app.link.reddit.com/r/example/comments/1"))
+        let finalURL = try XCTUnwrap(URL(string: "https://www.reddit.com/r/example/comments/1"))
+        record.url = wrapperURL
+        record.title = "Original Title"
+        root.applyBackgroundPreviewResult(
+            TabPreviewResult(image: nil, url: finalURL, title: "Final Title"),
+            for: selectedID,
+            originURL: wrapperURL
+        )
+        XCTAssertEqual(record.url, wrapperURL)
+        XCTAssertEqual(record.title, "Original Title")
+        let item = try XCTUnwrap(root.overviewItems().first(where: { $0.id == selectedID }))
+        XCTAssertEqual(item.url, wrapperURL)
+        XCTAssertEqual(item.title, "Original Title")
+    }
+
+    func testBackgroundPreviewResultIgnoresStaleOriginAndRejectedURL() throws {
+        let root = try makeRoot()
+        root.createNewTab()
+        let currentURL = try XCTUnwrap(URL(string: "https://example.com/current"))
+        let wrapperURL = try XCTUnwrap(URL(string: "https://app.link.reddit.com/r/example/comments/1"))
+        let finalURL = try XCTUnwrap(URL(string: "https://www.reddit.com/r/example/comments/1"))
+        root.openInNewTab(url: currentURL, background: true)
+        let background = try XCTUnwrap(root.tabs.last)
+        root.applyBackgroundPreviewResult(
+            TabPreviewResult(image: nil, url: finalURL, title: "Final Title"),
+            for: background.id,
+            originURL: wrapperURL
+        )
+        XCTAssertEqual(background.url, currentURL)
+        XCTAssertNil(background.title)
+        background.url = wrapperURL
+        let rejected = try XCTUnwrap(URL(string: "javascript:alert(1)"))
+        XCTAssertFalse(URLNormalizer.isLoadable(rejected))
+        root.applyBackgroundPreviewResult(
+            TabPreviewResult(image: nil, url: rejected, title: "Bad"),
+            for: background.id,
+            originURL: wrapperURL
+        )
+        XCTAssertEqual(background.url, wrapperURL)
+        XCTAssertNil(background.title)
+        let countBefore = root.tabs.count
+        let unknownID = UUID()
+        root.applyBackgroundPreviewResult(
+            TabPreviewResult(image: nil, url: finalURL, title: "Final Title"),
+            for: unknownID,
+            originURL: wrapperURL
+        )
+        XCTAssertEqual(root.tabs.count, countBefore)
+        XCTAssertEqual(background.url, wrapperURL)
+        XCTAssertNil(background.title)
+        XCTAssertNil(root.screenshotTabPreviews[unknownID])
     }
 
     func testBulkBackgroundTabsLoadHidden() throws {

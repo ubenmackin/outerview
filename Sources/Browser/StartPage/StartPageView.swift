@@ -111,8 +111,8 @@ final class StartPageView: UIView {
         setNeedsLayout()
     }
 
-    func updateActivePage(url: URL?, title: String?) {
-        viewModel.updateActivePage(url: url, title: title)
+    func updateActivePage(url: URL?, title: String?, isPrivate: Bool = true) {
+        viewModel.updateActivePage(url: url, title: title, isPrivate: isPrivate)
         addCurrentPageTile.isEnabled = viewModel.canAddCurrentPage
         addCurrentPageTile.alpha = viewModel.canAddCurrentPage ? 1 : 0.5
     }

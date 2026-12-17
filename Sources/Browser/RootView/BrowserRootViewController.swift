@@ -635,7 +635,8 @@ final class BrowserRootViewController: UIViewController {
     var snapshotListenerIDs: [UUID: UUID] = [:]
     var forcedStartPageTabs = Set<UUID>()
     var startPageView: StartPageView?
-    var lastCommittedURLByTab: [UUID: URL] = [:]
+    /// URL of the last finished navigation recorded as a history visit per tab.
+    var lastRecordedVisitURLByTab: [UUID: URL] = [:]
     var screenshotTabPreviews: [UUID: UIImage] = [:]
     /// Single construction site for element context-menu actions; every page
     /// receives it when its snapshot listener is wired.

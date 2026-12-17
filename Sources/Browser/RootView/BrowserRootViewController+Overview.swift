@@ -313,7 +313,7 @@ extension BrowserRootViewController {
         scrollProxies[id] = nil
         snapshotListenerIDs[id] = nil
         boundListenerPages[id] = nil
-        lastCommittedURLByTab[id] = nil
+        lastRecordedVisitURLByTab[id] = nil
         forcedStartPageTabs.remove(id)
         // Closed tabs release pixels; eviction never routes through here
         // so evicted tabs retain their stored images for the grid.

@@ -17,6 +17,7 @@ struct WebPageSnapshot: Sendable, Equatable {
     var lastError: String?
     var lastErrorCode: Int?
     var hasFailedServerTrustChallenge: Bool = false
+    var didFinishNavigation: Bool = false
 
     var isLoading: Bool {
         url != nil && progress < 1 && lastError == nil
@@ -35,7 +36,8 @@ struct WebPageSnapshot: Sendable, Equatable {
         canGoForward: Bool,
         lastError: String?,
         hasFailedServerTrustChallenge: Bool,
-        lastErrorCode: Int? = nil
+        lastErrorCode: Int? = nil,
+        didFinishNavigation: Bool = false
     ) -> WebPageSnapshot {
         WebPageSnapshot(
             url: url,
@@ -46,9 +48,19 @@ struct WebPageSnapshot: Sendable, Equatable {
             isSecure: isSecure(url: url, hasFailedServerTrustChallenge: hasFailedServerTrustChallenge),
             lastError: lastError,
             lastErrorCode: lastErrorCode,
-            hasFailedServerTrustChallenge: hasFailedServerTrustChallenge
+            hasFailedServerTrustChallenge: hasFailedServerTrustChallenge,
+            didFinishNavigation: didFinishNavigation
         )
     }
+}
+
+/// Tracks whether the current navigation committed to a finished document.
+/// Provisional starts and failures reset the flag; only `didFinish` sets it.
+struct NavigationCompletionState: Equatable, Sendable {
+    private(set) var isFinished = false
+    mutating func begin() { isFinished = false }
+    mutating func finish() { isFinished = true }
+    mutating func fail() { isFinished = false }
 }
 
 /// Delegate handling UI-level WebKit interactions: multi-window popups,
@@ -171,6 +183,7 @@ final class WebPageController: NSObject {
     /// Bumped on every provisional navigation so in-flight reader work can
     /// tell a stale document from the live one.
     private var documentGeneration = 0
+    private var navigationCompletion = NavigationCompletionState()
     private var readerTheme: ReaderTheme = ReaderMode.storedTheme()
     private var readerFontSize: Int = ReaderMode.storedFontSize()
     /// Last navigation request so the response path preserves method/body.
@@ -344,25 +357,13 @@ final class WebPageController: NSObject {
         // same script again would pile up identical listeners.
         let controller = webView.configuration.userContentController
         guard !controller.userScripts.contains(where: { $0.source == Self.contextMenuTrackerScript }) else { return }
-        controller.addUserScript(
-            WKUserScript(
-                source: Self.contextMenuTrackerScript,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true
-            )
-        )
+        controller.addUserScript(WKUserScript(source: Self.contextMenuTrackerScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     }
 
     private func injectFindHighlighter() {
         let controller = webView.configuration.userContentController
         guard !controller.userScripts.contains(where: { $0.source == Self.findHighlighterScript }) else { return }
-        controller.addUserScript(
-            WKUserScript(
-                source: Self.findHighlighterScript,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true
-            )
-        )
+        controller.addUserScript(WKUserScript(source: Self.findHighlighterScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     }
 
     // swiftformat:disable:next opaqueGenericParameters
@@ -405,7 +406,8 @@ final class WebPageController: NSObject {
             canGoForward: webView.canGoForward,
             lastError: lastError,
             hasFailedServerTrustChallenge: hasFailedServerTrustChallenge,
-            lastErrorCode: lastErrorCode
+            lastErrorCode: lastErrorCode,
+            didFinishNavigation: navigationCompletion.isFinished
         )
         guard candidate != snapshot else { return }
         snapshot = candidate
@@ -611,6 +613,7 @@ extension WebPageController: WKNavigationDelegate {
         isReaderActive = false
         isReaderUnavailable = false
         documentGeneration += 1
+        navigationCompletion.begin()
         // Stale method/body never bleeds: only the current generation survives.
         if pendingActionGeneration != documentGeneration {
             clearPendingAction()
@@ -633,6 +636,7 @@ extension WebPageController: WKNavigationDelegate {
         }
         finishRefreshing()
         applySiteZoom()
+        navigationCompletion.finish()
         refreshSnapshot()
         applyAutomaticReaderIfNeeded()
     }
@@ -641,6 +645,7 @@ extension WebPageController: WKNavigationDelegate {
         // Failed method/body never bleeds into the next response.
         clearPendingAction()
         pendingMainNavigationHost = nil
+        navigationCompletion.fail()
         recordNavigationFailure(error)
     }
 
@@ -652,6 +657,7 @@ extension WebPageController: WKNavigationDelegate {
         // Failed method/body never bleeds into the next response.
         clearPendingAction()
         pendingMainNavigationHost = nil
+        navigationCompletion.fail()
         recordNavigationFailure(error)
     }
 

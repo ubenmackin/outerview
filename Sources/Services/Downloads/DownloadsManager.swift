@@ -195,13 +195,25 @@ final class DownloadsManager: NSObject {
     }
 
     /// Cookies matching host plus path plus secure, for the daemon request.
+    /// Host-only cookies match the exact host; only leading-dot domain cookies may suffix-match.
     nonisolated static func matchingCookies(_ all: [HTTPCookie], for url: URL) -> [HTTPCookie] {
-        guard let host = url.host?.lowercased() else { return [] }
+        let host = normalizedCookieHost(url.host)
+        guard !host.isEmpty else { return [] }
         let path = url.path.isEmpty ? "/" : url.path
         let isSecure = url.scheme?.lowercased() == "https"
         return all.filter { cookie in
-            let domain = cookie.domain.lowercased().trimmingCharacters(in: .init(charactersIn: "."))
-            guard host == domain || host.hasSuffix("." + domain) else { return false }
+            let rawDomain = cookie.domain
+            let isDomainCookie = rawDomain.hasPrefix(".")
+            let domain = normalizedCookieHost(rawDomain)
+            guard !domain.isEmpty else { return false }
+            let hostMatches =
+                if isDomainCookie, !isIPAddress(host) {
+                    host == domain || host.hasSuffix("." + domain)
+                } else {
+                    // Host-only cookies and IP hosts require exact host equality.
+                    host == domain
+                }
+            guard hostMatches else { return false }
             if cookie.isSecure, !isSecure {
                 return false
             }
@@ -212,6 +224,47 @@ final class DownloadsManager: NSObject {
             // Boundary check so /private never matches /private-evil per RFC6265.
             let prefix = cookiePath.hasSuffix("/") ? cookiePath : cookiePath + "/"
             return path.hasPrefix(prefix)
+        }
+    }
+
+    private nonisolated static func normalizedCookieHost(_ raw: String?) -> String {
+        (raw ?? "").lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+    }
+
+    /// IPv6 literals contain a colon; IPv4 literals are digits and dots only.
+    private nonisolated static func isIPAddress(_ host: String) -> Bool {
+        host.contains(":") || host.allSatisfy { $0.isNumber || $0 == "." }
+    }
+
+    /// Rejects non-loadable redirect targets and drops the generated Cookie
+    /// header whenever the redirect leaves the original origin.
+    nonisolated static func sanitizedRedirectRequest(_ request: URLRequest, from originalURL: URL?) -> URLRequest? {
+        guard let targetURL = request.url, URLNormalizer.isLoadable(targetURL) else { return nil }
+        if let originalURL, isSameOrigin(originalURL, targetURL) {
+            return request
+        }
+        var sanitized = request
+        sanitized.setValue(nil, forHTTPHeaderField: "Cookie")
+        return sanitized
+    }
+
+    private nonisolated static func isSameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
+        guard let leftScheme = lhs.scheme?.lowercased(),
+              let rightScheme = rhs.scheme?.lowercased(),
+              !leftScheme.isEmpty, leftScheme == rightScheme
+        else { return false }
+        let leftHost = normalizedCookieHost(lhs.host)
+        let rightHost = normalizedCookieHost(rhs.host)
+        guard !leftHost.isEmpty, leftHost == rightHost else { return false }
+        return effectivePort(lhs, scheme: leftScheme) == effectivePort(rhs, scheme: rightScheme)
+    }
+
+    private nonisolated static func effectivePort(_ url: URL, scheme: String) -> Int? {
+        if let port = url.port { return port }
+        switch scheme {
+        case "https": return 443
+        case "http": return 80
+        default: return nil
         }
     }
 
