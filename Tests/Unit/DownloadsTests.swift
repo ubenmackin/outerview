@@ -470,6 +470,93 @@ final class DownloadsTests: XCTestCase {
         XCTAssertNil(downgradedRequest.value(forHTTPHeaderField: "Referer"))
     }
 
+    func testMatchingCookiesHonorsHostOnlyAndDomainScopes() throws {
+        func makeCookie(name: String, domain: String) throws -> HTTPCookie {
+            try XCTUnwrap(HTTPCookie(properties: [
+                .name: name,
+                .value: "value",
+                .domain: domain,
+                .path: "/"
+            ]))
+        }
+
+        let hostOnly = try makeCookie(name: "host_only", domain: "example.com")
+        let domainCookie = try makeCookie(name: "domain", domain: ".example.com")
+        let cookies = [hostOnly, domainCookie]
+
+        let exactURL = try XCTUnwrap(URL(string: "https://example.com/a"))
+        XCTAssertEqual(
+            DownloadsManager.matchingCookies(cookies, for: exactURL).map(\.name),
+            ["host_only", "domain"]
+        )
+
+        for subdomain in ["sub.example.com", "www.example.com"] {
+            let url = try XCTUnwrap(URL(string: "https://\(subdomain)/a"))
+            XCTAssertEqual(
+                DownloadsManager.matchingCookies(cookies, for: url).map(\.name),
+                ["domain"],
+                "subdomain: \(subdomain)"
+            )
+        }
+
+        let suffixLookalike = try XCTUnwrap(URL(string: "https://notexample.com/a"))
+        XCTAssertTrue(
+            DownloadsManager.matchingCookies(cookies, for: suffixLookalike).isEmpty
+        )
+
+        // IP hosts match exactly even for leading-dot cookies; suffix matching never applies.
+        let ipHostOnly = try makeCookie(name: "ip_host_only", domain: "192.168.1.1")
+        XCTAssertFalse(ipHostOnly.isSecure)
+        let ipDomain = try makeCookie(name: "ip_domain", domain: ".168.1.1")
+        let ipURL = try XCTUnwrap(URL(string: "http://192.168.1.1/a"))
+        XCTAssertEqual(
+            DownloadsManager.matchingCookies([ipHostOnly, ipDomain], for: ipURL).map(\.name),
+            ["ip_host_only"]
+        )
+        let otherIPURL = try XCTUnwrap(URL(string: "http://10.192.168.1.1/a"))
+        XCTAssertTrue(
+            DownloadsManager.matchingCookies([ipHostOnly, ipDomain], for: otherIPURL).isEmpty
+        )
+    }
+
+    func testRedirectSanitizerStripsCookieCrossOrigin() throws {
+        let originalURL = try XCTUnwrap(URL(string: "https://example.com/start"))
+
+        func makeRequest(to target: String) throws -> URLRequest {
+            let url = try XCTUnwrap(URL(string: target))
+            var request = URLRequest(url: url)
+            request.setValue("session=secret", forHTTPHeaderField: "Cookie")
+            return request
+        }
+
+        let sameOrigin = try makeRequest(to: "https://example.com/next")
+        let kept = try XCTUnwrap(
+            DownloadsManager.sanitizedRedirectRequest(sameOrigin, from: originalURL)
+        )
+        XCTAssertEqual(kept.value(forHTTPHeaderField: "Cookie"), "session=secret")
+
+        for target in [
+            "https://cdn.example.net/file",
+            "http://example.com/file",
+            "https://example.com:8443/file"
+        ] {
+            let redirect = try makeRequest(to: target)
+            let sanitized = try XCTUnwrap(
+                DownloadsManager.sanitizedRedirectRequest(redirect, from: originalURL)
+            )
+            XCTAssertNil(sanitized.value(forHTTPHeaderField: "Cookie"), "target: \(target)")
+        }
+
+        let scriptRedirect = try makeRequest(to: "javascript:alert(1)")
+        XCTAssertNil(DownloadsManager.sanitizedRedirectRequest(scriptRedirect, from: originalURL))
+
+        let missingOrigin = try makeRequest(to: "https://example.com/next")
+        let failClosed = try XCTUnwrap(
+            DownloadsManager.sanitizedRedirectRequest(missingOrigin, from: nil)
+        )
+        XCTAssertNil(failClosed.value(forHTTPHeaderField: "Cookie"))
+    }
+
     private func findDownloadsButton(in view: UIView) -> UIButton? {
         if let button = view as? UIButton, button.accessibilityLabel == "Downloads" {
             return button

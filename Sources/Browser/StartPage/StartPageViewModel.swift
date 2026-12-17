@@ -56,6 +56,7 @@ final class StartPageViewModel {
     var recents: [HistoryEntry] = []
     var activePageURL: URL?
     var activePageTitle: String?
+    private(set) var isPrivateScope = true
 
     var currentFolder: BookmarkFolder?
     var folderStack: [BookmarkFolder] = []
@@ -77,7 +78,7 @@ final class StartPageViewModel {
     }
 
     var canAddCurrentPage: Bool {
-        activePageURL.map(URLNormalizer.isLoadable) ?? false
+        !isPrivateScope && (activePageURL.map(URLNormalizer.isLoadable) ?? false)
     }
 
     init(bookmarkStore: BookmarkStore, historyStore: HistoryStore) {
@@ -148,7 +149,8 @@ final class StartPageViewModel {
         recents = Self.sortedRecents(historyStore.fetchAll(limit: 200))
     }
 
-    func updateActivePage(url: URL?, title: String?) {
+    func updateActivePage(url: URL?, title: String?, isPrivate: Bool = true) {
+        isPrivateScope = isPrivate
         // Rejected schemes never become favoritable; they surface as nil so
         // the add tile stays disabled.
         guard let url, URLNormalizer.isLoadable(url) else {
@@ -165,7 +167,8 @@ final class StartPageViewModel {
     }
 
     func addCurrentPage() throws {
-        guard let url = activePageURL, URLNormalizer.isLoadable(url) else { return }
+        // Private hosts never persist; fail closed even if the tile is invoked directly.
+        guard !isPrivateScope, let url = activePageURL, URLNormalizer.isLoadable(url) else { return }
         let title = HostFormatter.displayTitle(url: url, title: activePageTitle)
         if let currentFolder {
             try bookmarkStore.add(title: title, url: url, isFavorite: currentFolder.isFavorite, folderId: currentFolder.id)

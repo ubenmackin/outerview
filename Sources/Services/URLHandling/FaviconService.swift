@@ -9,17 +9,33 @@ import UIKit
 final class FaviconService {
     static let shared = FaviconService()
 
-    private let memoryCache = NSCache<NSURL, UIImage>()
-    private let privateMemoryCache = NSCache<NSURL, UIImage>()
+    typealias RemoteFaviconLoader = @MainActor (String) async -> UIImage?
+
+    private let memoryCache = NSCache<NSString, UIImage>()
+    private let privateMemoryCache = NSCache<NSString, UIImage>()
     private let cacheDirectory: URL?
     private let session: URLSession
+    private let remoteLoader: RemoteFaviconLoader?
 
-    init() {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 4.0
-        self.session = URLSession(configuration: config)
+    init(session: URLSession? = nil, cacheDirectory: URL? = nil, remoteLoader: RemoteFaviconLoader? = nil) {
+        if let session {
+            self.session = session
+        } else {
+            let config = URLSessionConfiguration.default
+            config.timeoutIntervalForRequest = 4.0
+            self.session = URLSession(configuration: config)
+        }
+        self.remoteLoader = remoteLoader
 
-        if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+        if let cacheDirectory {
+            do {
+                try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+            } catch {
+                Logger(subsystem: "com.volcrypt.OuterView", category: "Favicons")
+                    .error("favicon cache directory failed: \(error.localizedDescription, privacy: .public)")
+            }
+            self.cacheDirectory = cacheDirectory
+        } else if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
             let dir = caches.appendingPathComponent("Favicons", isDirectory: true)
             do {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -33,79 +49,78 @@ final class FaviconService {
         }
     }
 
+    /// Memory cache key: normalized host so paths and www variants share an entry,
+    /// falling back to the full URL when a URL has no host.
+    nonisolated static func cacheKey(for url: URL) -> String {
+        let host = HostFormatter.normalizedHost(HostFormatter.host(of: url))
+        return host.isEmpty ? url.absoluteString : host
+    }
+
     /// Fetches favicon asynchronously, returning cached or newly fetched image.
     /// Falls back to monogram on network failure.
     /// Private URLs stay in memory only, never touching disk or network.
     func favicon(for url: URL, size: CGFloat = 88, isPrivate: Bool = false) async -> UIImage {
-        let nsURL = url as NSURL
+        let key = Self.cacheKey(for: url) as NSString
+        let host = HostFormatter.normalizedHost(HostFormatter.host(of: url))
         // Private tabs use an isolated in-memory cache so disk-derived
-        // entries never surface there and private monograms never poison
-        // later standard fetches sharing the same URL key.
+        // entries never surface there and private entries never reach shared caches.
         if isPrivate {
-            if let cached = privateMemoryCache.object(forKey: nsURL) {
+            if let cached = privateMemoryCache.object(forKey: key) {
                 return resizedForDisplay(cached, size: size)
             }
-            let host = HostFormatter.host(of: url)
             if let brand = brandFavicon(for: host, size: size) {
-                privateMemoryCache.setObject(brand, forKey: nsURL)
+                privateMemoryCache.setObject(brand, forKey: key)
                 return brand
             }
-            let monogram = generateMonogram(for: host, size: size)
-            privateMemoryCache.setObject(monogram, forKey: nsURL)
-            return monogram
+            return generateMonogram(for: host, size: size)
         }
 
-        if let cached = memoryCache.object(forKey: nsURL) {
+        if let cached = memoryCache.object(forKey: key) {
             return resizedForDisplay(cached, size: size)
         }
 
-        let host = HostFormatter.host(of: url)
         if let brand = brandFavicon(for: host, size: size) {
-            memoryCache.setObject(brand, forKey: nsURL)
+            memoryCache.setObject(brand, forKey: key)
             return brand
         }
 
         if let diskImage = await loadFromDisk(forHost: host) {
-            memoryCache.setObject(diskImage, forKey: nsURL)
+            memoryCache.setObject(diskImage, forKey: key)
             return resizedForDisplay(diskImage, size: size)
         }
 
-        // Fetch from S2 favicon service
-        if let fetched = await fetchRemoteFavicon(host: host) {
-            memoryCache.setObject(fetched, forKey: nsURL)
-            saveToDisk(image: fetched, forHost: host)
+        if let fetched = await fetchFavicon(host: host) {
+            memoryCache.setObject(fetched, forKey: key)
+            await saveToDisk(image: fetched, forHost: host)
             return resizedForDisplay(fetched, size: size)
         }
 
-        // Fallback to monogram
-        let monogram = generateMonogram(for: host, size: size)
-        memoryCache.setObject(monogram, forKey: nsURL)
-        return monogram
+        // Monogram fallback stays uncached so later calls can retry disk or network.
+        return generateMonogram(for: host, size: size)
     }
 
     /// Synchronous retrieval: memory cache, brand favicon, or instant monogram.
     /// Disk I/O stays in the async path so scrolling never blocks the main thread.
     func cachedFaviconOrMonogram(for url: URL, size: CGFloat = 88, isPrivate: Bool = false) -> UIImage {
-        let nsURL = url as NSURL
+        let key = Self.cacheKey(for: url) as NSString
+        let host = HostFormatter.normalizedHost(HostFormatter.host(of: url))
         // Private sync reads stay in the isolated cache; shared disk-derived
         // entries never surface in private tabs.
         if isPrivate {
-            if let cached = privateMemoryCache.object(forKey: nsURL) {
+            if let cached = privateMemoryCache.object(forKey: key) {
                 return resizedForDisplay(cached, size: size)
             }
-            let host = HostFormatter.host(of: url)
             if let brand = brandFavicon(for: host, size: size) {
-                privateMemoryCache.setObject(brand, forKey: nsURL)
+                privateMemoryCache.setObject(brand, forKey: key)
                 return brand
             }
             return generateMonogram(for: host, size: size)
         }
-        if let cached = memoryCache.object(forKey: nsURL) {
+        if let cached = memoryCache.object(forKey: key) {
             return resizedForDisplay(cached, size: size)
         }
-        let host = HostFormatter.host(of: url)
         if let brand = brandFavicon(for: host, size: size) {
-            memoryCache.setObject(brand, forKey: nsURL)
+            memoryCache.setObject(brand, forKey: key)
             return brand
         }
         return generateMonogram(for: host, size: size)
@@ -135,7 +150,7 @@ final class FaviconService {
     /// High-resolution brand icons for prominent domains, ensuring crisp favicons
     /// during screenshot runs and offline sessions.
     func brandFavicon(for host: String, size: CGFloat = 88) -> UIImage? {
-        let cleanHost = host.lowercased().replacingOccurrences(of: "www.", with: "")
+        let cleanHost = HostFormatter.normalizedHost(host)
 
         if isBrandHost(cleanHost, matching: "apple.com") {
             return drawSymbolFavicon(backgroundColor: .black, systemName: "apple.logo", size: size)
@@ -302,7 +317,7 @@ final class FaviconService {
 
     /// Generates a Safari-style tinted rounded tile with the domain's initial.
     func generateMonogram(for host: String, size: CGFloat = 88) -> UIImage {
-        let cleanHost = host.lowercased().replacingOccurrences(of: "www.", with: "")
+        let cleanHost = HostFormatter.normalizedHost(host)
         let initial = String(cleanHost.first ?? "?").uppercased()
 
         let hue = CGFloat(HostFormatter.stableHue(forHost: host))
@@ -345,9 +360,16 @@ final class FaviconService {
         }
     }
 
+    private func fetchFavicon(host: String) async -> UIImage? {
+        if let remoteLoader {
+            return await remoteLoader(host)
+        }
+        return await fetchRemoteFavicon(host: host)
+    }
+
     private func fetchRemoteFavicon(host: String) async -> UIImage? {
-        // Screenshot runs never hit the network.
-        guard !BrowserRootViewController.isScreenshotRun, !host.isEmpty else {
+        // Screenshot runs and test hosts never hit the network.
+        guard !BrowserRootViewController.isScreenshotRun, !AppEnvironment.isTestHost, !host.isEmpty else {
             return nil
         }
         var components = URLComponents(string: "https://www.google.com/s2/favicons")
@@ -404,7 +426,7 @@ final class FaviconService {
         return image
     }
 
-    private func saveToDisk(image: UIImage, forHost host: String) {
+    private func saveToDisk(image: UIImage, forHost host: String) async {
         // Screenshot runs keep favicons in memory only.
         guard !BrowserRootViewController.isScreenshotRun,
               let url = diskURL(forHost: host),
@@ -412,9 +434,7 @@ final class FaviconService {
         else {
             return
         }
-        Task(priority: .utility) {
-            await FaviconDiskCache.shared.write(data, to: url)
-        }
+        await FaviconDiskCache.shared.write(data, to: url)
     }
 }
 

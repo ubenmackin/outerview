@@ -275,6 +275,63 @@ final class WebPageControllerTests: XCTestCase {
         XCTAssertFalse(clean.hasFailedServerTrustChallenge)
     }
 
+    func testNavigationCompletionStateTransitions() {
+        var state = NavigationCompletionState()
+        XCTAssertFalse(state.isFinished)
+        state.begin()
+        XCTAssertFalse(state.isFinished)
+        state.finish()
+        XCTAssertTrue(state.isFinished)
+        state.begin()
+        XCTAssertFalse(state.isFinished)
+        state.fail()
+        XCTAssertFalse(state.isFinished)
+        state.finish()
+        XCTAssertTrue(state.isFinished)
+        state.fail()
+        XCTAssertFalse(state.isFinished)
+    }
+
+    func testSnapshotEqualityTracksDidFinishNavigation() {
+        let url = URL(string: "https://example.com/")
+        let inProgress = WebPageSnapshot.make(
+            url: url,
+            title: "Example",
+            progress: 0.5,
+            canGoBack: true,
+            canGoForward: false,
+            lastError: nil,
+            hasFailedServerTrustChallenge: false
+        )
+        let finished = WebPageSnapshot.make(
+            url: url,
+            title: "Example",
+            progress: 0.5,
+            canGoBack: true,
+            canGoForward: false,
+            lastError: nil,
+            hasFailedServerTrustChallenge: false,
+            didFinishNavigation: true
+        )
+        XCTAssertFalse(inProgress.didFinishNavigation)
+        XCTAssertTrue(finished.didFinishNavigation)
+        XCTAssertNotEqual(inProgress, finished)
+
+        let defaulted = WebPageSnapshot(
+            url: url,
+            title: "Example",
+            progress: 0.5,
+            canGoBack: true,
+            canGoForward: false,
+            isSecure: true,
+            lastError: nil,
+            lastErrorCode: nil,
+            hasFailedServerTrustChallenge: false
+        )
+        XCTAssertFalse(defaulted.didFinishNavigation)
+        XCTAssertEqual(defaulted, inProgress)
+    }
+
     func testFindCountsParsingFromJSContract() {
         let counts = WebPageController.parsedFindCounts(from: "{\"total\":5,\"index\":2}")
         XCTAssertEqual(counts.total, 5)

@@ -94,6 +94,47 @@ extension BrowserRootViewController {
         resetPrivateSessionIfNeeded()
     }
 
+    private func enqueueBackgroundPreview(url: URL, for id: UUID, isPrivate: Bool) {
+        let loader = TabPreviewLoader.shared
+        loader.enqueue(url: url, for: id, isPrivate: isPrivate) { [weak self] result in
+            self?.applyBackgroundPreviewResult(result, for: id, originURL: url)
+        }
+    }
+
+    func applyBackgroundPreviewResult(_ result: TabPreviewResult, for id: UUID, originURL: URL) {
+        if let image = result.image, tabs.contains(where: { $0.id == id }) {
+            screenshotTabPreviews[id] = image
+            overviewController.setPreview(image, for: id)
+        }
+        guard id != selectedTabID,
+              let index = tabs.firstIndex(where: { $0.id == id }),
+              tabs[index].url == originURL,
+              let resolvedURL = result.url,
+              URLNormalizer.isLoadable(resolvedURL)
+        else { return }
+        let record = tabs[index]
+        var didChange = resolvedURL != record.url
+        if didChange {
+            record.url = resolvedURL
+        }
+        if let title = result.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty, title != record.title
+        {
+            record.title = title
+            didChange = true
+        }
+        guard didChange else { return }
+        do {
+            try tabStore?.upsertTab(record)
+        } catch {
+            logPersistenceError(error, operation: "upsertTab")
+        }
+        if isOverviewVisible {
+            overviewController.setItems(overviewItems(), selectedID: selectedTabID)
+        }
+        updateTabStrip()
+    }
+
     // MARK: - Tabs
 
     func loadInitialTabs() {
@@ -233,11 +274,7 @@ extension BrowserRootViewController {
                 updateTabStrip()
                 return
             }
-            TabPreviewLoader.shared.enqueue(url: url, for: record.id, isPrivate: resolvedIsPrivate) { [weak self] image in
-                guard let self, let image else { return }
-                self.screenshotTabPreviews[record.id] = image
-                self.overviewController.setPreview(image, for: record.id)
-            }
+            enqueueBackgroundPreview(url: url, for: record.id, isPrivate: resolvedIsPrivate)
             if isOverviewVisible {
                 overviewController.setItems(overviewItems(), selectedID: selectedTabID)
             }
@@ -258,11 +295,7 @@ extension BrowserRootViewController {
             let record = TabRecord(url: url, isPrivate: isPrivate, groupId: currentGroupId)
             tabs.append(record)
             tabPool.create(record)
-            TabPreviewLoader.shared.enqueue(url: url, for: record.id, isPrivate: isPrivate) { [weak self] image in
-                guard let self, let image else { return }
-                self.screenshotTabPreviews[record.id] = image
-                self.overviewController.setPreview(image, for: record.id)
-            }
+            enqueueBackgroundPreview(url: url, for: record.id, isPrivate: isPrivate)
         }
         do {
             try tabStore?.saveSession(tabs: tabs, selected: selectedTabID)
@@ -306,11 +339,7 @@ extension BrowserRootViewController {
             selectTab(id: firstRecordID)
         }
         for trailing in trailingRecords {
-            TabPreviewLoader.shared.enqueue(url: trailing.url, for: trailing.id, isPrivate: false) { [weak self] image in
-                guard let self, let image else { return }
-                self.screenshotTabPreviews[trailing.id] = image
-                self.overviewController.setPreview(image, for: trailing.id)
-            }
+            enqueueBackgroundPreview(url: trailing.url, for: trailing.id, isPrivate: false)
         }
         do {
             try tabStore.saveSession(tabs: tabs, selected: selectedTabID)

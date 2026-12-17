@@ -4,12 +4,91 @@
 import UIKit
 import XCTest
 
+/// Reference-type probe tracking remote favicon loader invocations on the main actor.
+@MainActor
+private final class HistoryFaviconLoaderProbe {
+    private(set) var callCount = 0
+    var handler: @MainActor (String) async -> UIImage?
+
+    init(handler: @escaping @MainActor (String) async -> UIImage?) {
+        self.handler = handler
+    }
+
+    func load(host: String) async -> UIImage? {
+        callCount += 1
+        return await handler(host)
+    }
+}
+
 @MainActor
 final class LibraryOptionsMenuTests: XCTestCase {
     private struct RegularRootFixture {
         let parent: UIViewController
         let root: BrowserRootViewController
         let defaults: UserDefaults
+    }
+
+    private struct PixelColor {
+        let red: CGFloat
+        let green: CGFloat
+        let blue: CGFloat
+    }
+
+    private func makeTemporaryCacheDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ov-history-favicon-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        return dir
+    }
+
+    private func makeMarkerImage() -> UIImage {
+        let size = CGSize(width: 64, height: 64)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { context in
+            UIColor(red: 1, green: 0, blue: 0, alpha: 1).setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+    }
+
+    private func centerPixel(of image: UIImage) -> PixelColor? {
+        guard let cgImage = image.cgImage else { return nil }
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0 else { return nil }
+        let px = width / 2
+        let pyTop = height / 2
+        var pixel: [UInt8] = [0, 0, 0, 0]
+        guard let context = CGContext(
+            data: &pixel,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        // CG origin is bottom-left while UIKit points start top-left,
+        // so the draw rect flips the row before sampling one pixel.
+        let drawRect = CGRect(
+            x: -CGFloat(px),
+            y: -CGFloat(height - pyTop - 1),
+            width: CGFloat(width),
+            height: CGFloat(height)
+        )
+        context.draw(cgImage, in: drawRect)
+        return PixelColor(
+            red: CGFloat(pixel[0]) / 255.0,
+            green: CGFloat(pixel[1]) / 255.0,
+            blue: CGFloat(pixel[2]) / 255.0
+        )
+    }
+
+    private func isMarkerRed(_ color: PixelColor?) -> Bool {
+        guard let color else { return false }
+        return color.red > 0.85 && color.green < 0.15 && color.blue < 0.15
     }
 
     private func makeRegularRoot() throws -> RegularRootFixture {
@@ -334,6 +413,90 @@ final class LibraryOptionsMenuTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(bookmarkCell.bounds.height, 44)
         XCTAssertGreaterThanOrEqual(bookmarkCell.contentView.bounds.height, 44)
         XCTAssertTrue(bookmarkCell.contentView.constraints.isEmpty)
+    }
+
+    func testHiddenHeaderHistoryCellUpgradesFaviconAsynchronously() async throws {
+        let directory = try makeTemporaryCacheDirectory()
+        let marker = makeMarkerImage()
+        let probe = HistoryFaviconLoaderProbe { _ in marker }
+        let service = FaviconService(cacheDirectory: directory, remoteLoader: { host in
+            await probe.load(host: host)
+        })
+        let database = try OuterViewDatabase(inMemory: true)
+        let historyStore = HistoryStore(database: database)
+        let host = "history-\(UUID().uuidString.lowercased()).test"
+        let url = try XCTUnwrap(URL(string: "https://\(host)/visit"))
+        try historyStore.record(visit: PageVisit(url: url, title: "Async History"))
+
+        let frame = CGRect(x: 0, y: 0, width: 402, height: 800)
+        let historyView = HistoryListView(historyStore: historyStore, faviconService: service)
+        historyView.setHeaderBarHidden(true)
+        historyView.frame = frame
+        TestWindow.attach(historyView, frame: frame)
+        historyView.tableView.layoutIfNeeded()
+
+        let cell = try XCTUnwrap(
+            historyView.tableView.cellForRow(at: IndexPath(row: 0, section: 0)) as? HistoryEntryCell
+        )
+        let initialConfig = try XCTUnwrap(cell.contentConfiguration as? UIListContentConfiguration)
+        let initialImage = try XCTUnwrap(initialConfig.image)
+        XCTAssertFalse(isMarkerRed(centerPixel(of: initialImage)))
+        XCTAssertEqual(initialImage.size, CGSize(width: 26, height: 26))
+
+        await cell.faviconTask?.value
+
+        let upgradedConfig = try XCTUnwrap(cell.contentConfiguration as? UIListContentConfiguration)
+        let upgradedImage = try XCTUnwrap(upgradedConfig.image)
+        XCTAssertTrue(isMarkerRed(centerPixel(of: upgradedImage)))
+        XCTAssertEqual(probe.callCount, 1)
+    }
+
+    func testHistoryCellReuseCancelsFaviconTask() async throws {
+        let directory = try makeTemporaryCacheDirectory()
+        let marker = makeMarkerImage()
+        let probe = HistoryFaviconLoaderProbe { _ in
+            do {
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+            } catch {
+                return nil
+            }
+            return nil
+        }
+        let service = FaviconService(cacheDirectory: directory, remoteLoader: { host in
+            await probe.load(host: host)
+        })
+        let database = try OuterViewDatabase(inMemory: true)
+        let historyStore = HistoryStore(database: database)
+        let host = "reuse-\(UUID().uuidString.lowercased()).test"
+        let url = try XCTUnwrap(URL(string: "https://\(host)/visit"))
+        try historyStore.record(visit: PageVisit(url: url, title: "Reusable History"))
+
+        let frame = CGRect(x: 0, y: 0, width: 402, height: 800)
+        let historyView = HistoryListView(historyStore: historyStore, faviconService: service)
+        historyView.setHeaderBarHidden(true)
+        historyView.frame = frame
+        TestWindow.attach(historyView, frame: frame)
+        historyView.tableView.layoutIfNeeded()
+
+        let cell = try XCTUnwrap(
+            historyView.tableView.cellForRow(at: IndexPath(row: 0, section: 0)) as? HistoryEntryCell
+        )
+        let firstTask = try XCTUnwrap(cell.faviconTask)
+
+        cell.prepareForReuse()
+        XCTAssertTrue(firstTask.isCancelled)
+        XCTAssertNil(cell.faviconTask)
+
+        probe.handler = { _ in marker }
+        cell.contentConfiguration = UIListContentConfiguration.subtitleCell()
+        cell.configureFavicon(url: url, entryID: UUID(), size: 26, service: service)
+        let secondTask = try XCTUnwrap(cell.faviconTask)
+        XCTAssertFalse(secondTask.isCancelled)
+        await secondTask.value
+
+        let config = try XCTUnwrap(cell.contentConfiguration as? UIListContentConfiguration)
+        let image = try XCTUnwrap(config.image)
+        XCTAssertTrue(isMarkerRed(centerPixel(of: image)))
     }
 
     func testSelectionIndicatorFramesInsideContentViewAndDetachesOnExit() throws {

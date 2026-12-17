@@ -665,6 +665,73 @@ final class AuditRemediationTests: XCTestCase {
         XCTAssertTrue(exports.isEmpty)
     }
 
+    func testPrivateTabStartPageAddCurrentPageNeverSavesFavorite() async throws {
+        let root = try makeRoot()
+        let window = TestWindow.attach(root)
+        defer { withExtendedLifetime(window) {} }
+        let bookmarks = try XCTUnwrap(root.bookmarkStore)
+        let startPage = try XCTUnwrap(root.startPageView)
+        let privateURL = try XCTUnwrap(URL(string: "https://private.example/secret"))
+
+        root.createNewTab(isPrivate: true)
+        let page = try XCTUnwrap(root.activePage())
+        page.webView.loadHTMLString("<html><body>secret</body></html>", baseURL: privateURL)
+        await waitUntil { page.snapshot.url == privateURL }
+
+        root.updateStartPageContent()
+
+        XCTAssertTrue(startPage.viewModel.isPrivateScope)
+        XCTAssertFalse(startPage.viewModel.canAddCurrentPage)
+
+        func findTile(in view: UIView) -> UIControl? {
+            if let control = view as? UIControl,
+               control.accessibilityIdentifier == "StartPage.AddCurrentPageTile"
+            {
+                return control
+            }
+            for subview in view.subviews {
+                if let match = findTile(in: subview) {
+                    return match
+                }
+            }
+            return nil
+        }
+        let tile = try XCTUnwrap(findTile(in: startPage))
+        XCTAssertFalse(tile.isEnabled)
+
+        tile.sendActions(for: .touchUpInside)
+        try? startPage.viewModel.addCurrentPage()
+
+        XCTAssertTrue(bookmarks.fetchAll().isEmpty)
+    }
+
+    func testStandardTabStartPageAddCurrentPageStillSavesFavorite() async throws {
+        let root = try makeRoot()
+        let window = TestWindow.attach(root)
+        defer { withExtendedLifetime(window) {} }
+        let bookmarks = try XCTUnwrap(root.bookmarkStore)
+        let startPage = try XCTUnwrap(root.startPageView)
+        let standardURL = try XCTUnwrap(
+            URL(string: "https://standard-\(UUID().uuidString.lowercased()).test/page")
+        )
+
+        root.createNewTab(isPrivate: false)
+        let page = try XCTUnwrap(root.activePage())
+        page.webView.loadHTMLString("<html><body>public</body></html>", baseURL: standardURL)
+        await waitUntil { page.snapshot.url == standardURL }
+
+        root.updateStartPageContent()
+
+        XCTAssertFalse(startPage.viewModel.isPrivateScope)
+        XCTAssertTrue(startPage.viewModel.canAddCurrentPage)
+
+        try startPage.viewModel.addCurrentPage()
+
+        let saved = bookmarks.fetchAll()
+        XCTAssertEqual(saved.count, 1)
+        XCTAssertEqual(saved.first?.url, standardURL)
+    }
+
     func testPrivateScopeBulkBookmarkSaveNeverReachesStore() async throws {
         let root = try makeRoot()
         let window = TestWindow.attach(root)

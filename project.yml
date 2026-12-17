@@ -85,6 +85,7 @@ targets:
       - OuterViewUITests
     dependencies:
       - target: OuterView
+      - sdk: AppIntents.framework
     settings:
       base:
         SWIFT_VERSION: "6.0"

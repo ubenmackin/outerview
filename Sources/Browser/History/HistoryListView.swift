@@ -67,6 +67,9 @@ class LibrarySubtitleCell: UITableViewCell {
 /// Subtitle-style cell so dequeued reuse keeps its detail label.
 @MainActor
 final class HistoryEntryCell: LibrarySubtitleCell {
+    private(set) var faviconTask: Task<Void, Never>?
+    private var faviconEntryID: UUID?
+
     override init(style _: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: .subtitle, reuseIdentifier: reuseIdentifier)
     }
@@ -74,6 +77,30 @@ final class HistoryEntryCell: LibrarySubtitleCell {
     @available(*, unavailable)
     required init?(coder _: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        cancelFaviconUpgrade()
+    }
+
+    func cancelFaviconUpgrade() {
+        faviconTask?.cancel()
+        faviconTask = nil
+        faviconEntryID = nil
+    }
+
+    /// Starts an async favicon upgrade for the bound entry; a stale completion
+    /// is ignored when the cell has been reused or reconfigured for another row.
+    func configureFavicon(url: URL, entryID: UUID, size: CGFloat = 26, service: FaviconService) {
+        cancelFaviconUpgrade()
+        faviconEntryID = entryID
+        faviconTask = Task { @MainActor [weak self] in
+            let image = await service.favicon(for: url, size: size)
+            guard let self, !Task.isCancelled, self.faviconEntryID == entryID, var content = self.contentConfiguration as? UIListContentConfiguration else { return }
+            content.image = HistoryListView.roundedFavicon(image, size: size)
+            self.contentConfiguration = content
+        }
     }
 }
 
@@ -86,6 +113,7 @@ final class HistoryListView: UIView {
     var onDidMutateHistory: (@MainActor () -> Void)?
 
     private let historyStore: HistoryStore
+    private let faviconService: FaviconService
     private var sections: [HistorySection] = []
 
     private(set) var searchQuery: String = ""
@@ -166,8 +194,9 @@ final class HistoryListView: UIView {
         return sections[indexPath.section].entries[indexPath.row].id
     }
 
-    init(historyStore: HistoryStore) {
+    init(historyStore: HistoryStore, faviconService: FaviconService? = nil) {
         self.historyStore = historyStore
+        self.faviconService = faviconService ?? .shared
         super.init(frame: .zero)
         setup()
         reload()
@@ -323,8 +352,7 @@ final class HistoryListView: UIView {
         presenter.present(sheet, animated: true)
     }
 
-    private static func roundedFavicon(for url: URL, size: CGFloat = 26) -> UIImage {
-        let base = FaviconService.shared.cachedFaviconOrMonogram(for: url, size: size)
+    static func roundedFavicon(_ base: UIImage, size: CGFloat = 26) -> UIImage {
         let targetSize = CGSize(width: size, height: size)
         return UIGraphicsImageRenderer(size: targetSize).image { _ in
             let rect = CGRect(origin: .zero, size: targetSize)
@@ -368,8 +396,15 @@ extension HistoryListView: UITableViewDataSource, UITableViewDelegate {
             content.secondaryText = entry.url.absoluteString
             content.secondaryTextProperties.font = .preferredFont(forTextStyle: .subheadline)
             content.secondaryTextProperties.color = .secondaryLabel
-            content.image = Self.roundedFavicon(for: entry.url)
+            let base = faviconService.cachedFaviconOrMonogram(for: entry.url, size: 26)
+            content.image = Self.roundedFavicon(base, size: 26)
             cell.contentConfiguration = content
+            (cell as? HistoryEntryCell)?.configureFavicon(
+                url: entry.url,
+                entryID: entry.id,
+                size: 26,
+                service: faviconService
+            )
             (cell as? LibrarySubtitleCell)?.configureSelectionIndicator(
                 visible: isSelectionMode,
                 isSelected: isRowSelected
@@ -377,6 +412,7 @@ extension HistoryListView: UITableViewDataSource, UITableViewDelegate {
             return cell
         }
 
+        (cell as? HistoryEntryCell)?.cancelFaviconUpgrade()
         (cell as? LibrarySubtitleCell)?.configureSelectionIndicator(visible: false, isSelected: false)
         cell.contentConfiguration = nil
         cell.textLabel?.text = entry.title.isEmpty ? HostFormatter.host(of: entry.url) : entry.title

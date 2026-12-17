@@ -306,6 +306,17 @@ final class BackgroundDownloadService: NSObject, URLSessionDownloadDelegate {
         }
     }
 
+    /// Follows redirects without the generated Cookie once the origin changes.
+    nonisolated func urlSession(
+        _: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection _: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(DownloadsManager.sanitizedRedirectRequest(request, from: task.originalRequest?.url))
+    }
+
     nonisolated func urlSession(_: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error else { return }
         let key = ObjectIdentifier(task)
