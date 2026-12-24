@@ -86,6 +86,13 @@ enum URLNormalizer: Sendable {
             return .success(url)
         }
 
+        // Loopback hosts are the one scheme-less exception allowed a port:
+        // this branch MUST precede the explicit-scheme check, because
+        // explicitScheme("localhost:8080") returns "localhost" first.
+        if let url = loopbackURL(of: trimmed) {
+            return .success(url)
+        }
+
         if let scheme = explicitScheme(of: trimmed) {
             let lowered = scheme.lowercased()
             guard lowered == "http" || lowered == "https" else {
@@ -122,6 +129,41 @@ enum URLNormalizer: Sendable {
     }
 
     // MARK: - Classification helpers
+
+    /// Loopback hosts may carry a port without a scheme (`localhost:8080`,
+    /// `127.0.0.1:3000`, `[::1]:8080`); inputs without a loopback host/port
+    /// colon return nil here and keep their existing path.
+    private static let loopbackHosts: Set<String> = ["localhost", "127.0.0.1", "[::1]"]
+
+    private static func loopbackURL(of input: String) -> URL? {
+        // "[::1]" is the only allowlisted host containing a colon, so the
+        // bracket literal splits off before the first-colon host scan.
+        let host: Substring
+        let port: Substring
+        if input.hasPrefix("[") {
+            guard let close = input.firstIndex(of: "]"),
+                  let afterBracket = input.index(close, offsetBy: 1, limitedBy: input.endIndex),
+                  afterBracket != input.endIndex,
+                  input[afterBracket] == ":"
+            else { return nil }
+            host = input[input.startIndex ... close]
+            port = input[input.index(after: afterBracket)...]
+        } else {
+            guard let colon = input.firstIndex(of: ":") else { return nil }
+            host = input[input.startIndex ..< colon]
+            port = input[input.index(after: colon)...]
+        }
+        guard loopbackHosts.contains(host.lowercased()) else { return nil }
+        // The port is a non-empty digit run ending at the string end or a
+        // path/query delimiter; "localhost:http" and "localhost:80x0" fail.
+        let digits = port.prefix(while: \.isNumber)
+        guard !digits.isEmpty else { return nil }
+        let afterDigits = port.index(port.startIndex, offsetBy: digits.count)
+        guard afterDigits == port.endIndex || port[afterDigits] == "/" || port[afterDigits] == "?" || port[afterDigits] == "#",
+              let url = URL(string: "http://" + input)
+        else { return nil }
+        return url
+    }
 
     /// Returns the scheme text when the input carries a real scheme marker.
     /// A colon with nothing after it ("localhost:") is not a scheme marker; it

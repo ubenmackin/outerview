@@ -108,6 +108,10 @@ final class HistoryEntryCell: LibrarySubtitleCell {
 /// with clear-all, multi-select deletion, pull-down to reveal search, and swipe-to-delete capabilities.
 @MainActor
 final class HistoryListView: UIView {
+    /// Library read bound: newest-first fetch size for the history list,
+    /// deliberately below the store's 10,000-row retention cap.
+    nonisolated static let readLimit = 500
+
     var onOpenURL: (@MainActor (URL) -> Void)?
     var onStateChanged: (@MainActor () -> Void)?
     var onDidMutateHistory: (@MainActor () -> Void)?
@@ -208,7 +212,7 @@ final class HistoryListView: UIView {
     }
 
     func reload() {
-        let all = historyStore.fetchAll(limit: 500)
+        let all = historyStore.fetchAll(limit: Self.readLimit)
         let validIDs = Set(all.map(\.id))
         selectedEntryIDs.formIntersection(validIDs)
         if all.isEmpty {

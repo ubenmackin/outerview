@@ -63,6 +63,30 @@ final class TabBackgroundLoadTests: XCTestCase {
         XCTAssertEqual(root.selectedTabID, selected)
     }
 
+    func testEvictedQueueRequestsResolveEmpty() async throws {
+        // Overflowing enqueues evict the queue front and resolve it empty;
+        // the active and still-queued requests resolve through the normal
+        // paths, so only the eviction resolutions are asserted empty.
+        let loader = TabPreviewLoader()
+        var emptyCount = 0
+        let total = TabPreviewLoader.queueLimit + 13
+        for index in 0 ..< total {
+            let url = try XCTUnwrap(URL(string: "https://example.com/\(index)"))
+            let completion: @MainActor (TabPreviewResult) -> Void = { result in
+                if result.image == nil, result.url == nil, result.title == nil {
+                    emptyCount += 1
+                }
+            }
+            loader.enqueue(url: url, for: UUID(), isPrivate: false, completion: completion)
+        }
+        let expectedEvictions = total - 1 - TabPreviewLoader.queueLimit
+        let deadline = ContinuousClock.now + ContinuousClock.Duration.seconds(10)
+        while emptyCount < expectedEvictions, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(emptyCount, expectedEvictions)
+    }
+
     func testBackgroundPreviewResultResolvesUnselectedTab() throws {
         let root = try makeRoot()
         root.createNewTab()

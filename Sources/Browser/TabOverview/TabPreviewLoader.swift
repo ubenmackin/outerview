@@ -41,9 +41,14 @@ final class TabPreviewLoader: NSObject {
             Task { @MainActor in completion(TabPreviewResult(image: nil, url: nil, title: nil)) }
             return
         }
-        // Bound the backlog so burst opens cannot pin WebContent behind the grid.
+        // Bound the backlog so burst opens cannot pin WebContent behind the
+        // grid; every evicted request still resolves empty like the other
+        // drain paths so callers never wait on a dropped completion.
         while queue.count >= Self.queueLimit {
-            queue.removeFirst()
+            let evicted = queue.removeFirst()
+            Task { @MainActor in
+                evicted.completion(TabPreviewResult(image: nil, url: nil, title: nil))
+            }
         }
         queue.append(PendingRequest(url: url, id: id, isPrivate: isPrivate, completion: completion))
         pump()

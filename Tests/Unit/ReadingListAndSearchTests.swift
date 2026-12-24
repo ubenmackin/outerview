@@ -230,4 +230,49 @@ final class ReadingListAndSearchTests: XCTestCase {
         try searchHeader?.searchBar.delegate?.searchBarCancelButtonClicked?(XCTUnwrap(searchHeader?.searchBar))
         XCTAssertEqual(view.searchQuery, "")
     }
+
+    func testHistoryReadLimitIsNamedCap() {
+        XCTAssertEqual(HistoryListView.readLimit, 500)
+        XCTAssertLessThan(HistoryListView.readLimit, HistoryStore.maxEntries)
+    }
+
+    func testHistoryLibraryBoundedReadMatchesReadLimit() throws {
+        let database = try makeDatabase()
+        let store = HistoryStore(database: database)
+        for index in 0 ..< (HistoryListView.readLimit + 25) {
+            let url = try XCTUnwrap(URL(string: "https://news.example.com/\(index)"))
+            try store.record(visit: PageVisit(
+                url: url,
+                title: "Visit \(index)"
+            ))
+        }
+        XCTAssertEqual(store.fetchAll(limit: HistoryListView.readLimit).count, HistoryListView.readLimit)
+        let view = HistoryListView(historyStore: store)
+        let tableView = try XCTUnwrap(view.subviews.compactMap { $0 as? UITableView }.first)
+        var totalRows = 0
+        for section in 0 ..< view.numberOfSections(in: tableView) {
+            totalRows += view.tableView(tableView, numberOfRowsInSection: section)
+        }
+        XCTAssertEqual(totalRows, HistoryListView.readLimit)
+    }
+
+    func testHistoryLibraryReadStaysBoundedWhenStoreExceeds() throws {
+        let database = try makeDatabase()
+        let store = HistoryStore(database: database)
+        for index in 0 ..< 30 {
+            let url = try XCTUnwrap(URL(string: "https://bounded.example.com/\(index)"))
+            try store.record(visit: PageVisit(
+                url: url,
+                title: "Bounded \(index)"
+            ))
+        }
+        XCTAssertEqual(store.fetchAll().count, 30)
+        let view = HistoryListView(historyStore: store)
+        let tableView = try XCTUnwrap(view.subviews.compactMap { $0 as? UITableView }.first)
+        var totalRows = 0
+        for section in 0 ..< view.numberOfSections(in: tableView) {
+            totalRows += view.tableView(tableView, numberOfRowsInSection: section)
+        }
+        XCTAssertEqual(totalRows, 30)
+    }
 }
