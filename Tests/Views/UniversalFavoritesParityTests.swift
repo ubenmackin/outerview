@@ -110,4 +110,26 @@ final class UniversalFavoritesParityTests: XCTestCase {
         XCTAssertEqual(try headerTitle(in: startPage), "Favorites")
         XCTAssertEqual(editor.favoritesHeaderLabel.text, "Favorites")
     }
+
+    func testStartPageEmbeddedGridDoesNotScrollInternally() throws {
+        let (store, _) = try makeSeededStore()
+        let startPage = try makeStartPage(store: store)
+        let grid = try embeddedGrid(in: startPage)
+        let collection = try XCTUnwrap(
+            grid.subviews.first(where: { $0 is UICollectionView }) as? UICollectionView
+        )
+        XCTAssertFalse(collection.isScrollEnabled)
+        XCTAssertFalse(collection.alwaysBounceVertical)
+        XCTAssertTrue(collection.dragInteractionEnabled)
+    }
+
+    func testStandaloneGridScrollsInternally() throws {
+        let (store, _) = try makeSeededStore()
+        let grid = FavoritesGridView(bookmarkStore: store)
+        let collection = try XCTUnwrap(
+            grid.subviews.first(where: { $0 is UICollectionView }) as? UICollectionView
+        )
+        XCTAssertTrue(collection.isScrollEnabled)
+        XCTAssertTrue(collection.alwaysBounceVertical)
+    }
 }

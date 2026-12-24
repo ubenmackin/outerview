@@ -42,7 +42,7 @@ final class StartPageView: UIView {
 
     init(viewModel: StartPageViewModel) {
         self.viewModel = viewModel
-        favoritesGridView = FavoritesGridView(bookmarkStore: viewModel.store)
+        favoritesGridView = FavoritesGridView(bookmarkStore: viewModel.store, isScrollEnabled: false)
         super.init(frame: .zero)
         favoritesGridView.onOpenBookmark = { [weak self] url in
             guard let self else { return }

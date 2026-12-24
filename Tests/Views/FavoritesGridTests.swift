@@ -20,12 +20,41 @@ final class FavoritesGridTests: XCTestCase {
         XCTAssertEqual(size, CGSize(width: 139, height: 175))
     }
 
-    func testItemSizeClampsToMinimumTile() {
+    func testItemSizeDoesNotClampNarrowWidths() {
         let narrow = FavoritesGridView.itemSize(forContentWidth: 100, columns: 4)
-        XCTAssertEqual(narrow, CGSize(width: 76, height: 112))
+        XCTAssertEqual(narrow, CGSize(width: 13, height: 49))
 
         let singleColumnNarrow = FavoritesGridView.itemSize(forContentWidth: 50, columns: 1)
-        XCTAssertEqual(singleColumnNarrow, CGSize(width: 76, height: 112))
+        XCTAssertEqual(singleColumnNarrow, CGSize(width: 50, height: 86))
+    }
+
+    func testItemSizeFitsFourColumnsAtOuterPortraitWidth() {
+        let size = FavoritesGridView.itemSize(forContentWidth: 318, columns: 4)
+        XCTAssertEqual(size, CGSize(width: 67, height: 103))
+        XCTAssertLessThanOrEqual(4 * size.width + 48 + 32, 350)
+    }
+
+    func testItemSizeFitsFourColumnsAtPhoneWidth() {
+        let size = FavoritesGridView.itemSize(forContentWidth: 329, columns: 4)
+        XCTAssertEqual(size, CGSize(width: 70, height: 106))
+        XCTAssertLessThanOrEqual(4 * size.width + 48 + 32, 361)
+    }
+
+    func testItemSizeDegenerateWidthStaysPositive() {
+        let zeroWidth = FavoritesGridView.itemSize(forContentWidth: 0, columns: 4)
+        XCTAssertEqual(zeroWidth, CGSize(width: 1, height: 37))
+
+        let zeroColumns = FavoritesGridView.itemSize(forContentWidth: 100, columns: 0)
+        XCTAssertEqual(zeroColumns, CGSize(width: 100, height: 136))
+    }
+
+    @MainActor
+    func testFavoriteTileIconFillsCellWidth() throws {
+        let cell = FavoriteTileCell(frame: CGRect(x: 0, y: 0, width: 67, height: 103))
+        cell.layoutIfNeeded()
+        let iconView = try XCTUnwrap(cell.contentView.subviews.first as? UIImageView)
+        XCTAssertEqual(iconView.frame.width, 67)
+        XCTAssertEqual(iconView.frame.height, 67)
     }
 
     func testItemSizeHeightEqualsWidthPlus36() {

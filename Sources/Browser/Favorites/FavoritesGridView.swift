@@ -17,6 +17,7 @@ final class FavoritesGridView: UIView {
     var onNavigationChange: (@MainActor () -> Void)?
 
     private let bookmarkStore: BookmarkStore
+    private let isCollectionScrollEnabled: Bool
     private(set) var items: [FavoriteItem] = []
     private(set) var folderStack: [BookmarkFolder] = []
     private(set) var currentFolder: BookmarkFolder?
@@ -37,8 +38,8 @@ final class FavoritesGridView: UIView {
         let count = max(1, columns)
         let totalSpacing = CGFloat(max(count - 1, 0)) * 16
         let raw = floor((width - totalSpacing) / CGFloat(count))
-        // Clamp tiny widths to the minimum tile so rotation never collapses or clips.
-        let side = max(76, raw)
+        // No minimum-tile clamp: a tile wider than one column's share wraps the row to fewer columns.
+        let side = max(1, raw)
         return CGSize(width: side, height: side + 36)
     }
 
@@ -63,8 +64,9 @@ final class FavoritesGridView: UIView {
         return result
     }
 
-    init(bookmarkStore: BookmarkStore) {
+    init(bookmarkStore: BookmarkStore, isScrollEnabled: Bool = true) {
         self.bookmarkStore = bookmarkStore
+        self.isCollectionScrollEnabled = isScrollEnabled
         let layout = UICollectionViewFlowLayout()
         layout.scrollDirection = .vertical
         layout.minimumInteritemSpacing = 16
@@ -213,7 +215,10 @@ final class FavoritesGridView: UIView {
 
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         collectionView.backgroundColor = .clear
-        collectionView.alwaysBounceVertical = true
+        // Embedded in StartPageView's outer scroll view, the inner collection
+        // must not trap vertical pans bound for Recently Visited.
+        collectionView.isScrollEnabled = isCollectionScrollEnabled
+        collectionView.alwaysBounceVertical = isCollectionScrollEnabled
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.dragInteractionEnabled = true

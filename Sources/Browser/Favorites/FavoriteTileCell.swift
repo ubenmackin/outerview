@@ -65,9 +65,9 @@ final class FavoriteTileCell: UICollectionViewCell {
 
         NSLayoutConstraint.activate([
             iconView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            iconView.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: Self.tileLength),
-            iconView.heightAnchor.constraint(equalToConstant: Self.tileLength),
+            iconView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            iconView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            iconView.heightAnchor.constraint(equalTo: iconView.widthAnchor),
 
             titleLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 6),
             titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
