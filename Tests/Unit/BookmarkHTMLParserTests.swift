@@ -68,6 +68,22 @@ final class BookmarkHTMLParserTests: XCTestCase {
         XCTAssertEqual(result.skippedInvalid, 2)
     }
 
+    func testAnchorsWithUnescapedAngleBracketsInTextCountAsSkipped() throws {
+        let html = """
+        <DL><p>
+        <DT><A HREF="https://ok.example.com/a">Plain</A>
+        <DT><A HREF="https://bad.example.com/b">5 < 6</A>
+        <DT><A HREF="https://bad.example.com/c">a < b & c</A>
+        <DT><H3>Folder One</H3>
+        </DL><p>
+        """
+        let result = try BookmarkHTMLParser.parse(html.data(using: .utf8) ?? Data())
+        XCTAssertEqual(result.bookmarks.map(\.title), ["Plain"])
+        XCTAssertEqual(result.folders.map(\.title), ["Folder One"])
+        XCTAssertEqual(result.skippedInvalid, 2)
+        XCTAssertEqual(result.truncated, 0)
+    }
+
     func testTruncatesAtEntryLimitAndReportsOverflow() throws {
         var html = "<DL><p>\n"
         for index in 0 ..< 5002 {

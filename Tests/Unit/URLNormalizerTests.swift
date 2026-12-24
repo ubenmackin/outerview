@@ -224,6 +224,121 @@ final class URLNormalizerTests: XCTestCase {
         }
     }
 
+    private static let loopbackSuccessTable: [SuccessCase] = [
+        SuccessCase(
+            label: "loopback host with port gains http",
+            input: "localhost:8080",
+            engine: .google,
+            expected: "http://localhost:8080"
+        ),
+        SuccessCase(
+            label: "IPv4 loopback with port gains http",
+            input: "127.0.0.1:3000",
+            engine: .duckduckgo,
+            expected: "http://127.0.0.1:3000"
+        ),
+        SuccessCase(
+            label: "IPv6 loopback literal with port gains http",
+            input: "[::1]:8080",
+            engine: .google,
+            expected: "http://[::1]:8080"
+        ),
+        SuccessCase(
+            label: "uppercase loopback host with port gains http",
+            input: "Localhost:8080",
+            engine: .google,
+            expected: "http://Localhost:8080"
+        ),
+        SuccessCase(
+            label: "loopback host with port and path",
+            input: "localhost:8080/admin?q=1",
+            engine: .google,
+            expected: "http://localhost:8080/admin?q=1"
+        ),
+        SuccessCase(
+            label: "LAN IP with port keeps the https prefix path",
+            input: "192.168.1.5:3000",
+            engine: .google,
+            expected: "https://192.168.1.5:3000"
+        )
+    ]
+
+    private static let loopbackFailureTable: [FailureCase] = [
+        FailureCase(
+            label: "local mDNS host with port stays rejected",
+            input: "myhost.local:8080",
+            expected: .unsupportedScheme("myhost.local")
+        ),
+        FailureCase(
+            label: "loopback host with non-numeric port stays rejected",
+            input: "localhost:http",
+            expected: .unsupportedScheme("localhost")
+        )
+    ]
+
+    func testLoopbackHostPortTable() {
+        for row in Self.loopbackSuccessTable {
+            let result = URLNormalizer.normalize(row.input, engine: row.engine)
+            switch result {
+            case let .success(url):
+                XCTAssertEqual(url.absoluteString, row.expected, row.label)
+            case let .failure(failure):
+                XCTFail("\(row.label): expected success, got \(failure)")
+            }
+        }
+        for row in Self.loopbackFailureTable {
+            let result = URLNormalizer.normalize(row.input, engine: .google)
+            switch result {
+            case let .success(url):
+                XCTFail("\(row.label): expected \(row.expected), got \(url)")
+            case let .failure(failure):
+                XCTAssertEqual(failure, row.expected, row.label)
+            }
+        }
+    }
+
+    func testLoopbackWithoutPortRoutesToSearch() {
+        // Bare dot-less loopback names keep the existing search behavior.
+        let result = URLNormalizer.normalize("localhost", engine: .google)
+        switch result {
+        case let .success(url):
+            XCTAssertEqual(url.absoluteString, "https://google.com/search?q=localhost")
+        case let .failure(failure):
+            XCTFail("expected search, got \(failure)")
+        }
+    }
+
+    func testBracketedLoopbackWithoutPortRoutesToSearch() {
+        // Bracketed loopback without a port falls through (no crash) to search.
+        let result = URLNormalizer.normalize("[::1]", engine: .google)
+        switch result {
+        case let .success(url):
+            XCTAssertEqual(url.absoluteString, "https://google.com/search?q=%5B%3A%3A1%5D")
+        case let .failure(failure):
+            XCTFail("expected search, got \(failure)")
+        }
+    }
+
+    func testLoopbackExplicitSchemeUnaffected() {
+        // The loopback branch sits before the scheme check: http/https loopback
+        // URLs pass unchanged (their heads are not in loopbackHosts), and
+        // foreign schemes still fail closed.
+        switch URLNormalizer.normalize("http://localhost:8080", engine: .google) {
+        case let .success(url):
+            XCTAssertEqual(url.absoluteString, "http://localhost:8080")
+        case let .failure(failure):
+            XCTFail("expected success, got \(failure)")
+        }
+        XCTAssertEqual(
+            URLNormalizer.normalize("ftp://localhost/x", engine: .google),
+            .failure(.unsupportedScheme("ftp"))
+        )
+        XCTAssertEqual(
+            URLNormalizer.normalize("javascript:alert(1)", engine: .google),
+            .failure(.unsupportedScheme("javascript"))
+        )
+    }
+
     func testSearchEngineEncodingTable() {
         XCTAssertEqual(
             SearchEngine.google.searchURL("hello world").absoluteString,

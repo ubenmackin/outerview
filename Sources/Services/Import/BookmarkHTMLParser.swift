@@ -59,11 +59,15 @@ enum BookmarkHTMLParser {
         case bookmark(href: String, title: String, addDate: String?)
         case listOpen
         case listClose
+        /// `<A` whose text carries an unescaped `<` matches no bookmark
+        /// regex; counted as skipped so malformed imports fail loud.
+        case malformedAnchor
     }
 
     private struct RegexKit {
         let folderHeader: NSRegularExpression
         let anchorTag: NSRegularExpression
+        let anchorTagMalformed: NSRegularExpression
         let href: NSRegularExpression
         let addDate: NSRegularExpression
         let listOpen: NSRegularExpression
@@ -76,6 +80,10 @@ enum BookmarkHTMLParser {
             )
             anchorTag = try NSRegularExpression(
                 pattern: "<A\\b[^>]*>([^<]*)</A>",
+                options: [.caseInsensitive]
+            )
+            anchorTagMalformed = try NSRegularExpression(
+                pattern: "<A\\b[^>]*>.*?</A>",
                 options: [.caseInsensitive]
             )
             href = try NSRegularExpression(
@@ -169,6 +177,9 @@ enum BookmarkHTMLParser {
                     if !folderStack.isEmpty {
                         folderStack.removeLast()
                     }
+                case .malformedAnchor:
+                    // Malformed third-party anchors never fabricate rows.
+                    skippedInvalid += 1
                 case let .bookmark(href, title, addDate):
                     guard let url = URL(string: href),
                           let scheme = url.scheme?.lowercased(),
@@ -222,6 +233,17 @@ enum BookmarkHTMLParser {
             let addDate = firstCapture(of: regex.addDate, in: tag)
             let name = decodeEntities(capture(match, 1) ?? "")
             timed.append((match.range.location, .folderHeader(name: name, addDate: addDate)))
+        }
+        // Malformed anchor text (an unescaped `<` inside the label) matches
+        // no bookmark regex; folder headers win the scan so their `<A`-free
+        // tags are never miscounted.
+        let strictAnchorRanges = regex.anchorTag.matches(in: line, range: wholeLine).map(\.range)
+        let folderHeaderRanges = regex.folderHeader.matches(in: line, range: wholeLine).map(\.range)
+        for match in regex.anchorTagMalformed.matches(in: line, range: wholeLine) where
+            !strictAnchorRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) &&
+            !folderHeaderRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 })
+        {
+            timed.append((match.range.location, .malformedAnchor))
         }
         for match in regex.anchorTag.matches(in: line, range: wholeLine) {
             guard let tagRange = Range(match.range, in: line) else { continue }
